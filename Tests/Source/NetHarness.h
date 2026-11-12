@@ -94,6 +94,12 @@ namespace NetHarness
             ClientWorld->IsLoading = false;
             ServerWorld->AddCore( ServerNet );
             ClientWorld->AddCore( ClientNet );
+            // ME-360: a killcam's encode runs on the background lane in wall-clock time, which the simulated
+            // milliseconds here outrun by a factor that's the machine's load. The tick waits for it, so the
+            // stream starts on the same tick every run (a test that sets its own KillcamSettings keeps this on).
+            NetCore::KillcamSettings killcams;
+            killcams.WaitForEncode = true;
+            ServerNet.SetKillcamSettings( killcams );
         }
 
         // The same placed networked entity in both worlds (the scene hash matches).

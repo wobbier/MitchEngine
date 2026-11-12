@@ -273,6 +273,12 @@ public:
     struct KillcamSettings
     {
         uint32_t ChunkTicks = 60;       // a chunk (a blob) every this many ticks
+        // The tick that cuts a killcam waits for its encode on the lane, so its first chunk is sent that
+        // tick. Off (a game): the tick goes on and the chunks are sent on the first tick after the lane is
+        // done, which is the machine's timing. On for a session that must repeat tick for tick (ME-360:
+        // the tests' simulated clock outruns the lane, so the stream started 0.8-1.3 simulated seconds
+        // after the kill, a different tick each run).
+        bool WaitForEncode = false;
     };
     void SetKillcamSettings( const KillcamSettings& InSettings ) { m_killcamSettings = InSettings; }
     bool SendKillcam( const EntityHandle& InVictim, const EntityHandle& InKiller, double InSeconds = 8.0, double InAfterSeconds = 0.0 );

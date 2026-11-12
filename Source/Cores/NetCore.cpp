@@ -1387,6 +1387,10 @@ void NetCore::UpdateKillcams()
             send.Future = Jobs::BackgroundLane::Get().Submit( "Killcam Encode",
                 [request = send.Request, ring = std::move( ring ), entities = m_recorder->GetRingEntities()]() { return NetKillcam::Encode( request, ring, entities ); } );
             send.Encoding = true;
+            if( m_killcamSettings.WaitForEncode )
+            {
+                send.Future.wait();
+            }
         }
         if( send.Encoding )
         {

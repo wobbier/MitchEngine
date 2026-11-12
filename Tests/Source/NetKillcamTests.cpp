@@ -650,8 +650,9 @@ TEST_CASE( "Net: at 150 ms RTT and 5% loss a kill streams the killer's 8 s to th
     CHECK( net.ClientNet.GetKillcamProgress() == 0.f );
     double completeAt = -1.0;
     double firstChunkAt = -1.0;
-    // The encode runs on the background lane in wall-clock time, which the harness's simulated
-    // milliseconds outrun: the transfer is timed from when the server had the chunks.
+    // The encode runs on the background lane; the tick that cuts the killcam waits for it (the harness's
+    // KillcamSettings::WaitForEncode, ME-360), so the server has the chunks on the tick after the death,
+    // the same one every run. The transfer is timed from when it had them.
     double encodedAt = -1.0;
     uint64_t bytesAtEncode = 0;
     float progressSeen = 0.f;
@@ -871,11 +872,9 @@ TEST_CASE( "Net: a bot's killcams: a newer one cancels the older, waiting or str
     victim->GetComponent<NetIdentity>().SetOwner( 1 );
     net.ServerNet.GetReplicationServer()->Settings.RelevantRadius = 20.f;
     REQUIRE( net.ServerNet.StartRecording( "" ) );
-    // Three seconds of ring before the kills (1.5 s, the arrow's second, half a second): the last killcam
-    // is cut 1.2-1.9 s after the kills start (the encodes before it take wall-clock time on the lane), and
-    // a 3 s killcam's first tick must be in the ring, or its range is cut short to the ring's start (it
-    // was, at 2.98 s, a run in five). The killer is there from the ring's start, so it's in every tick a
-    // killcam can cover.
+    // Three seconds of ring before the kills (1.5 s, the arrow's second, half a second): a 3 s killcam's
+    // first tick must be in the ring, or its range is cut short to the ring's start. The killer is there
+    // from the ring's start, so it's in every tick a killcam can cover.
     EntityHandle killer = net.ServerWorld->CreateEntity();
     killer->SetName( "Bot" );
     killer->AddComponent<Transform>();
@@ -889,10 +888,10 @@ TEST_CASE( "Net: a bot's killcams: a newer one cancels the older, waiting or str
     REQUIRE( arrowId != 0 );
     net.ServerWorld->DestroyEntity( arrow );
     arrow = EntityHandle();
-    // Half a second on: the last killcam is cut 1.7-2.4 s after this (the encodes before it take
-    // wall-clock time on the lane), so its 3 s usually hold all of the arrow's second. How much of it
-    // they hold is the run's timing: the checks below ask for every tick it lived in the window, not a
-    // count.
+    // Half a second on. The encodes don't take simulated time (the harness's WaitForEncode, ME-360: they
+    // did, 0.8-1.3 s of it each, the machine's timing, and under load the last killcam was cut after the
+    // arrow's second had left its 3 s), so the last killcam is cut on the same tick every run and its 3 s
+    // hold all of the arrow's second.
     net.Run( 0.5 );
     REQUIRE_FALSE( net.ServerNet.FindEntity( arrowId ) );
 
@@ -1005,11 +1004,11 @@ TEST_CASE( "Net: a bot's killcams: a newer one cancels the older, waiting or str
     // The whole 3 s, every tick of it in the ring and the stream.
     CHECK( killcam.GetDeathTick() - killcam.GetFirstTick() + 1 == 180 );
     CHECK( compared == 180 );
-    // The arrow in every tick it lived inside the window, out of view at 300 m (AlwaysRelevant), up to its
-    // destruction before the cut: however much of its life the run's timing puts in the window.
+    // The arrow in every tick it lived, all of them inside the window, out of view at 300 m (AlwaysRelevant),
+    // up to its destruction before the cut.
     REQUIRE( arrowLastInRing != 0 );
     CHECK( arrowLastInRing < killcam.GetDeathTick() );
-    CHECK( arrowTicks > 0 );
+    CHECK( arrowTicks == arrowLastInRing - arrowFirstInRing + 1 );
     CHECK( arrowFirst == std::max<uint32_t>( arrowFirstInRing, killcam.GetFirstTick() ) );
     CHECK( arrowLast == arrowLastInRing );
     CHECK( arrowTicks == arrowLast - arrowFirst + 1 );
@@ -1922,6 +1921,7 @@ TEST_CASE( "Net: a killcam that outruns its stream holds on the last tick in, st
         net.ServerWorld->Simulate();
     };
     NetCore::KillcamSettings chunking;
+    chunking.WaitForEncode = true;      // as the harness sets it (ME-360)
     chunking.ChunkTicks = 10;
     net.ServerNet.SetKillcamSettings( chunking );
     net.Start();
@@ -2188,6 +2188,7 @@ TEST_CASE( "Net: a killcam sent with seconds after the death waits for them, str
         net.ServerWorld->Simulate();
     };
     NetCore::KillcamSettings chunking;
+    chunking.WaitForEncode = true;      // as the harness sets it (ME-360)
     chunking.ChunkTicks = 30;
     net.ServerNet.SetKillcamSettings( chunking );
     net.Start();
