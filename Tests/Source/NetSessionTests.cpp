@@ -1500,6 +1500,47 @@ TEST_CASE( "Net: when the uplink's latency jumps past the resync threshold, one 
 }
 
 
+TEST_CASE( "Net: when the uplink's latency rises by less than the resync threshold but leaves the clock behind, one jump forward re-places it (ME-314)" )
+{
+    // +83 ms one way is 5 ticks: inside the 8-tick resync threshold, but every command then
+    // arrives after its tick (the slack below -BehindTicks). The clock jumps once rather than
+    // dilating its way there and collecting misses.
+    for( float rise : { 50.f, 83.f, 117.f } )
+    {
+        CAPTURE( rise );
+        Harness net( Link( 20.f, 2.f, 0.f, 71 ), Link( 20.f, 2.f, 0.f, 72 ) );
+        ClockProbe probe;
+        probe.Attach( net );
+        net.Start();
+        net.Run( 12.0 );
+        NetClient& client = *net.ClientNet.GetClient();
+        REQUIRE( client.GetState() == NetClient::State::Connected );
+        const NetServer::Client* remote = net.ServerNet.GetServer()->FindClient( client.GetClientId() );
+        REQUIRE( remote != nullptr );
+        const int resyncsBefore = client.GetClock().GetResyncCount();
+        const uint64_t rewindsBefore = remote->Commands.GetRewindCount();
+        const float targetBefore = client.GetClock().GetTargetSlack();
+        const double changeAt = net.Now();
+        net.ClientLink.SetConditions( Link( 20.f + rise, 2.f, 0.f, 73 ) );
+        net.Run( 10.0 );
+        const int resyncs = client.GetClock().GetResyncCount() - resyncsBefore;
+        const uint64_t misses = probe.Misses( changeAt, net.Now() + 1.0 );
+        const double settled = probe.SettledAfter( changeAt );
+        const float deepest = probe.MaxTarget( changeAt, net.Now() + 1.0 );
+        MESSAGE( "uplink 20 -> " << 20.f + rise << " ms: " << resyncs << " resyncs, " << remote->Commands.GetRewindCount() - rewindsBefore << " rewinds, " << client.GetStallCount()
+            << " stalls, settled " << settled << " s after, misses " << misses << ", target " << targetBefore << " -> " << client.GetClock().GetTargetSlack() << " (deepest " << deepest << ")" );
+        CHECK( client.GetState() == NetClient::State::Connected );
+        CHECK( resyncs == 1 );
+        // Forward only: nothing is taken back.
+        CHECK( remote->Commands.GetRewindCount() == rewindsBefore );
+        // The ticks the link got longer by, then a round trip of late commands until the jump
+        // lands (12 to 16 measured). The step inflates the round trip's deviation, so the jitter
+        // floor lifts the target for a while after (ME-310): the target isn't pinned here.
+        CHECK( misses <= 20 );
+        CHECK( settled <= 3.0 );
+    }
+}
+
 TEST_CASE( "Net: packets reordered across a resync back never bring back a command the client took back" )
 {
     // The uplink drops from 200 to 20 ms with a quarter of the packets held back 30 ms more: the
