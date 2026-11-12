@@ -7,11 +7,21 @@ struct NetClockSettings
     float TargetSlack = 3.f;        // ticks of commands buffered on the server (the starting target)
     // NET-14 (the Overwatch loop): the target grows a tick per miss the server reports and, after
     // ShrinkAfterSeconds without one, eases back by ShrinkPerSecond toward max(MinSlack, 2 x jitter).
+    // That floor is the target's other part (ME-310): it rises with the jitter at once, holds a peak
+    // for FloorHoldSeconds (most of a jittery link's peaks come closer together than that, so its
+    // floor mostly stands still), then eases down to the jitter by FloorShrinkPerSecond. What a latency spike or
+    // step does to the round trip's deviation is gone from the target within a second; what misses
+    // grew stays for ShrinkAfterSeconds.
     bool AdaptiveSlack = true;
     float MinSlack = 1.f;
     float MaxSlack = 8.f;
     float ShrinkAfterSeconds = 3.f;
     float ShrinkPerSecond = 0.25f;
+    float FloorHoldSeconds = 0.4f;
+    // Faster than dilation follows (MaxDilation: 3 ticks a second at 60 Hz), but not at once: a
+    // floor falling from MaxSlack takes 0.6 s, and the buffer is about 5 ticks off it at most, inside
+    // ResyncTicks.
+    float FloorShrinkPerSecond = 12.f;
     float MaxDilation = 0.05f;      // +/- fraction the client's simulation speeds up or slows down
     float Gain = 0.02f;             // dilation per tick of slack error
     float ResyncTicks = 8.f;        // further off than this: jump instead of dilating
@@ -60,7 +70,10 @@ public:
     // Within ResyncCooldownTicks of a jump: reports and misses are ignored (those in flight
     // describe the old clock).
     bool InCooldown() const;
-    // The link's jitter (round-trip deviation, seconds): the target's floor is twice it in ticks.
+    // The link's jitter (round-trip deviation, seconds): the target's floor is twice it in ticks,
+    // its peaks held for FloorHoldSeconds. The first measurement also sets where the misses' part
+    // starts (the deviation starts at half the round trip: a link not measured yet starts deep and
+    // eases down like the starting target).
     void SetJitter( double InSeconds );
     float GetTargetSlack() const { return m_target; }
 
@@ -81,8 +94,12 @@ private:
     int m_resyncs = 0;
     bool m_hasResynced = false;
     uint32_t m_resyncedAt = 0;
-    float m_target = 3.f;
-    float m_floor = 1.f;
+    float m_target = 3.f;          // max( m_grown, m_floor )
+    float m_grown = 3.f;           // the starting target, and what misses grew: eases down slowly
+    float m_floor = 1.f;           // the jitter's floor, peaks held
+    float m_jitterFloor = 1.f;     // ... as the newest jitter has it
+    uint32_t m_floorHeldTicks = 0; // since the jitter last reached m_floor
+    bool m_hasJitter = false;
     uint32_t m_cleanTicks = 0;
     bool m_heard = false;
     uint32_t m_quietTicks = 0;

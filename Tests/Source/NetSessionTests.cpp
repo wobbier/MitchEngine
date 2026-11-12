@@ -1464,6 +1464,7 @@ TEST_CASE( "Net: when the uplink's latency jumps past the resync threshold, one 
         REQUIRE( remote != nullptr );
         const int resyncsBefore = client.GetClock().GetResyncCount();
         const uint64_t rewindsBefore = remote->Commands.GetRewindCount();
+        const float targetBefore = client.GetClock().GetTargetSlack();
         const double changeAt = net.Now();
         net.ClientLink.SetConditions( Link( after, 2.f, 0.f, 73 ) );
         net.Run( 10.0 );
@@ -1474,7 +1475,7 @@ TEST_CASE( "Net: when the uplink's latency jumps past the resync threshold, one 
         const double settled = probe.SettledAfter( changeAt );
         MESSAGE( "uplink " << before << " -> " << after << " ms: " << resyncs << " resyncs, " << rewinds << " rewinds, " << client.GetStallCount() << " stalls, settled "
             << settled << " s after, misses " << misses << ", worst stale " << stale << " ms (before " << probe.WorstStaleMs( changeAt - 5.0, changeAt ) << "), target "
-            << client.GetClock().GetTargetSlack() );
+            << targetBefore << " -> " << client.GetClock().GetTargetSlack() << " (deepest " << probe.MaxTarget( changeAt, net.Now() + 1.0 ) << ")" );
         CHECK( client.GetState() == NetClient::State::Connected );
         CHECK( resyncs == 1 );
         // The worst command the server ran is no older than the slower link, the deepest buffer
@@ -1491,10 +1492,14 @@ TEST_CASE( "Net: when the uplink's latency jumps past the resync threshold, one 
         {
             // Nothing arrives for the 180 ms the link got longer, then a round trip of late
             // commands until the jump's land. The step inflates the round trip's deviation, and
-            // the jitter floor it sets the target to keeps rising for a sample or two after the
-            // jump: the clock dilates the last few ticks.
+            // the jitter floor takes the target to 8 as the clock jumps, so it lands 8 deep. The
+            // floor is gone 0.4 s after the deviation (ME-310) and the clock dilates the buffer
+            // back down to the target it had: 2.9 s, at 3 ticks a second. (Before ME-310 the bound
+            // here was 2 s, 1.5 measured: the target stayed where the floor left it, 5.75 ten
+            // seconds on, so the slack was "within a tick of it" sooner, and 5 ticks deeper.)
             CHECK( misses <= 30 );
-            CHECK( settled <= 2.0 );
+            CHECK( settled <= 3.5 );
+            CHECK( client.GetClock().GetTargetSlack() <= targetBefore );
         }
     }
 }
@@ -1534,10 +1539,17 @@ TEST_CASE( "Net: when the uplink's latency rises by less than the resync thresho
         // Forward only: nothing is taken back.
         CHECK( remote->Commands.GetRewindCount() == rewindsBefore );
         // The ticks the link got longer by, then a round trip of late commands until the jump
-        // lands (12 to 16 measured). The step inflates the round trip's deviation, so the jitter
-        // floor lifts the target for a while after (ME-310): the target isn't pinned here.
+        // lands (12 to 16 measured).
         CHECK( misses <= 20 );
         CHECK( settled <= 3.0 );
+        // The step inflates the round trip's deviation and the jitter floor lifts the target (to 6
+        // and 8), but only for the step (ME-310): the two longer rises stall first, so their misses
+        // aren't the buffer's, and ten seconds on the target is where it was. (+50 ms doesn't stall:
+        // its misses grow the target as NET-14 has it, 6.5 ten seconds on.)
+        if( rise > 60.f )
+        {
+            CHECK( client.GetClock().GetTargetSlack() <= targetBefore );
+        }
     }
 }
 
@@ -1845,6 +1857,207 @@ TEST_CASE( "Net: periodic latency spikes cost misses once or twice, then the ada
         CHECK( perSpike[0] > 0u );
         CHECK( worstLater <= 2u );
         CHECK( later <= static_cast<uint64_t>( kSpikes - 2 ) );
+    }
+}
+
+
+TEST_CASE( "Net: the jitter floor a latency spike lifts is gone from the target within a second, and what misses grew stays (ME-310)" )
+{
+    // The clock alone: the floor rises with the jitter at once, holds a peak 0.4 s, then eases down
+    // 12 ticks a second; the misses' part keeps NET-14's 3 s and a quarter tick a second.
+    {
+        NetClockSettings settings;
+        settings.TargetSlack = 1.f;
+        NetClock clock( settings );
+        clock.Start( 0 );
+        clock.SetJitter( 0.001 );
+        CHECK( clock.GetTargetSlack() == doctest::Approx( 1.f ) );
+        // 40 ms of jitter is 2.4 ticks: the floor is 5.
+        clock.SetJitter( 0.040 );
+        CHECK( clock.GetTargetSlack() == doctest::Approx( 5.f ) );
+        clock.SetJitter( 0.001 );
+        for( int i = 0; i < 24; ++i )
+        {
+            clock.TakeTick();
+        }
+        CHECK( clock.GetTargetSlack() == doctest::Approx( 5.f ) );
+        for( int i = 0; i < 10; ++i )
+        {
+            clock.TakeTick();
+        }
+        CHECK( clock.GetTargetSlack() == doctest::Approx( 3.f ) );
+        for( int i = 0; i < 26; ++i )
+        {
+            clock.TakeTick();
+        }
+        // A second after the jitter went: back.
+        CHECK( clock.GetTargetSlack() == doctest::Approx( 1.f ) );
+        // A peak again inside the hold keeps it up.
+        clock.SetJitter( 0.040 );
+        clock.SetJitter( 0.001 );
+        for( int i = 0; i < 20; ++i )
+        {
+            clock.TakeTick();
+        }
+        clock.SetJitter( 0.040 );
+        clock.SetJitter( 0.001 );
+        for( int i = 0; i < 20; ++i )
+        {
+            clock.TakeTick();
+        }
+        CHECK( clock.GetTargetSlack() == doctest::Approx( 5.f ) );
+        // Misses grow the target from where it is; the floor goes, their part stays.
+        clock.OnMisses( 2 );
+        CHECK( clock.GetTargetSlack() == doctest::Approx( 7.f ) );
+        for( int i = 0; i < 60; ++i )
+        {
+            clock.TakeTick();
+        }
+        CHECK( clock.GetTargetSlack() == doctest::Approx( 7.f ) );
+
+        // The first measurement isn't one (the deviation starts at half the round trip): the link
+        // starts that deep and eases down as from the starting target.
+        NetClock fresh;
+        fresh.Start( 0 );
+        fresh.SetJitter( 0.050 );
+        CHECK( fresh.GetTargetSlack() == doctest::Approx( 6.f ) );
+        fresh.SetJitter( 0.001 );
+        for( int i = 0; i < 60 * 3; ++i )
+        {
+            fresh.TakeTick();
+        }
+        CHECK( fresh.GetTargetSlack() == doctest::Approx( 6.f ) );
+        for( int i = 0; i < 60 * 4; ++i )
+        {
+            fresh.TakeTick();
+        }
+        CHECK( fresh.GetTargetSlack() == doctest::Approx( 5.f ) );
+    }
+
+    // Wi-Fi scans again (NET-14's case above), six spikes 4 s apart after 40 s on the link. On the
+    // downlink a spike costs the server no command: only the round trip's deviation sees it, and the
+    // floor it lifts was the whole of the target's rise (it stood 4 to 5 ticks deep until the next
+    // spike, and 10 s after the last). On the uplink the misses grow the target and that part stays,
+    // as NET-14 has it: the buffer still covers the next spike.
+    struct Case
+    {
+        const char* Name;
+        double SpikeMs;
+        bool Up;
+        NetConditions Link;
+    };
+    const Case cases[] = {
+        { "100 ms down, 20+-2 ms", 100.0, false, Link( 20.f, 2.f, 0.f, 0 ) },
+        { "150 ms down, 20+-2 ms", 150.0, false, Link( 20.f, 2.f, 0.f, 0 ) },
+        { "100 ms down, 40+-5 ms", 100.0, false, Link( 40.f, 5.f, 0.f, 0 ) },
+        { "100 ms up, 20+-2 ms", 100.0, true, Link( 20.f, 2.f, 0.f, 0 ) },
+    };
+    constexpr int kSpikes = 6;
+    constexpr double kEvery = 4.0;
+    uint64_t seed = 310;
+    for( const Case& c : cases )
+    {
+        const std::string name = c.Name;
+        CAPTURE( name );
+        NetConditions toClient = c.Link;
+        NetConditions toServer = c.Link;
+        toClient.Seed = seed;
+        toServer.Seed = seed + 1;
+        seed += 10;
+        Harness net( toClient, toServer );
+        ClockProbe probe;
+        probe.Attach( net );
+        net.Start();
+        net.Run( 40.0 );
+        NetClient& client = *net.ClientNet.GetClient();
+        REQUIRE( client.GetState() == NetClient::State::Connected );
+        const int resyncsBefore = client.GetClock().GetResyncCount();
+        const float clean = client.GetClock().GetTargetSlack();
+        const float cleanDeepest = probe.MaxTarget( net.Now() - 10.0, net.Now() + 1.0 );
+        const double first = net.Now() + 1.0;
+        bool spiking = false;
+        uint64_t spikeSeed = seed + 1000;
+        net.OnMillisecond = [&]( double InNow ) {
+            const double phase = InNow - first;
+            const int index = phase >= 0.0 ? static_cast<int>( std::floor( phase / kEvery ) ) : -1;
+            const double into = phase - index * kEvery;
+            if( index >= 0 && index < kSpikes && into < c.SpikeMs / 1000.0 )
+            {
+                // Held until the spike ends, then on at the link's latency.
+                NetConditions held = c.Link;
+                held.LatencyMs = c.Link.LatencyMs + static_cast<float>( ( c.SpikeMs / 1000.0 - into ) * 1000.0 );
+                held.JitterMs = 0.f;
+                held.Seed = ++spikeSeed;
+                ( c.Up ? net.ClientLink : net.ServerLink ).SetConditions( held );
+                spiking = true;
+            }
+            else if( spiking )
+            {
+                NetConditions back = c.Link;
+                back.Seed = ++spikeSeed;
+                ( c.Up ? net.ClientLink : net.ServerLink ).SetConditions( back );
+                spiking = false;
+            }
+        };
+        net.Run( 1.0 + kSpikes * kEvery + 6.0 );
+        const double end = net.Now() + 1.0;
+        // Per spike: the deepest target from its start to the next, how long after its end the target
+        // was last more than half a tick over the clean link's, and the least it was from a second
+        // after its end to the next spike (not after the last: there it eases down, NET-14's way).
+        float deepest = 0.f;
+        double slowest = 0.0;
+        float leastAfter = 100.f;
+        uint64_t worstLater = 0;
+        std::string list;
+        for( int i = 0; i < kSpikes; ++i )
+        {
+            const double from = first + i * kEvery;
+            const double spikeEnd = from + c.SpikeMs / 1000.0;
+            const double next = i + 1 < kSpikes ? from + kEvery : end;
+            double back = 0.0;
+            for( const ClockProbe::Sample& sample : probe.Samples )
+            {
+                if( sample.At >= spikeEnd && sample.At < next )
+                {
+                    if( sample.Target > clean + 0.5f )
+                    {
+                        back = sample.At - spikeEnd;
+                    }
+                    if( sample.At >= spikeEnd + 1.0 && i + 1 < kSpikes )
+                    {
+                        leastAfter = std::min( leastAfter, sample.Target );
+                    }
+                }
+            }
+            const uint64_t misses = probe.Misses( from - 0.5, from + kEvery - 0.5 );
+            const float spikeDeepest = probe.MaxTarget( from, next );
+            deepest = std::max( deepest, spikeDeepest );
+            slowest = std::max( slowest, back );
+            worstLater = i >= 2 ? std::max( worstLater, misses ) : worstLater;
+            list += ( i ? ", " : "" ) + std::to_string( misses ) + " misses to " + std::to_string( spikeDeepest ).substr( 0, 4 ) + " back " + std::to_string( back ).substr( 0, 5 ) + " s";
+        }
+        const uint64_t misses = probe.Misses( first - 0.5, end );
+        MESSAGE( name << ": clean target " << clean << " (deepest " << cleanDeepest << " in the 10 s before); per spike: " << list << "; " << misses << " misses, "
+            << client.GetClock().GetResyncCount() - resyncsBefore << " resyncs, target " << client.GetClock().GetTargetSlack() << " 6 s after the last" );
+        CHECK( client.GetState() == NetClient::State::Connected );
+        CHECK( client.GetClock().GetResyncCount() == resyncsBefore );
+        CHECK( clean <= 2.f );
+        if( !c.Up )
+        {
+            // The floor rose (the case tests something), cost nothing, and was gone within a second
+            // of every spike: within half a tick of the clean link's target from then to the next.
+            CHECK( deepest >= clean + 2.f );
+            CHECK( misses == 0u );
+            CHECK( slowest <= 1.0 );
+            CHECK( client.GetClock().GetTargetSlack() <= clean + 0.5f );
+        }
+        else
+        {
+            // What the misses grew is still there a second after each spike and until the next, so
+            // the buffer covers it: NET-14's bounds.
+            CHECK( leastAfter >= clean + 3.f );
+            CHECK( worstLater <= 2u );
+        }
     }
 }
 

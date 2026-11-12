@@ -7,7 +7,9 @@
 NetClock::NetClock( const NetClockSettings& InSettings )
     : m_settings( InSettings )
     , m_target( InSettings.TargetSlack )
+    , m_grown( InSettings.TargetSlack )
     , m_floor( InSettings.MinSlack )
+    , m_jitterFloor( InSettings.MinSlack )
 {
 }
 
@@ -26,11 +28,22 @@ uint32_t NetClock::TakeTick()
         // A clean run eases the target down: a quarter tick a second after ShrinkAfterSeconds.
         const uint32_t perSecond = static_cast<uint32_t>( std::max( 1.0, std::round( 1.0 / m_settings.TickSeconds ) ) );
         const uint32_t after = static_cast<uint32_t>( m_settings.ShrinkAfterSeconds * perSecond );
-        if( ++m_cleanTicks > after && ( m_cleanTicks - after ) % perSecond == 0 )
+        if( ++m_cleanTicks > after && ( m_cleanTicks - after ) % perSecond == 0 && m_grown > m_floor )
         {
-            m_target = std::max( m_floor, m_target - m_settings.ShrinkPerSecond );
+            m_grown = std::max( m_floor, m_grown - m_settings.ShrinkPerSecond );
         }
+        // The floor above the jitter (a peak, a spike's or a step's deviation): held, then eased down
+        // fast. Dilation follows at 3 ticks a second, so the buffer is back about a second after.
+        const uint32_t hold = static_cast<uint32_t>( std::max( 0.0, std::round( m_settings.FloorHoldSeconds / m_settings.TickSeconds ) ) );
+        if( m_floor > m_jitterFloor && m_floorHeldTicks >= hold )
+        {
+            m_floor = std::max( m_jitterFloor, m_floor - m_settings.FloorShrinkPerSecond * static_cast<float>( m_settings.TickSeconds ) );
+        }
+        m_target = std::max( m_grown, m_floor );
     }
+    // The hold is time since the jitter last reached the floor, quiet or not (the round trip is
+    // measured whenever packets come, whatever the reports in them say).
+    ++m_floorHeldTicks;
     return m_tick++;
 }
 
@@ -41,7 +54,10 @@ void NetClock::OnMisses( uint32_t InMisses )
     {
         return;
     }
-    m_target = std::min( m_settings.MaxSlack, m_target + static_cast<float>( InMisses ) );
+    // On top of the target as it is, the floor's part too: a link whose jitter holds the target up
+    // and still misses needs more than that.
+    m_grown = std::min( m_settings.MaxSlack, m_target + static_cast<float>( InMisses ) );
+    m_target = std::max( m_grown, m_floor );
     m_cleanTicks = 0;
 }
 
@@ -53,8 +69,20 @@ void NetClock::SetJitter( double InSeconds )
         return;
     }
     const float jitterTicks = static_cast<float>( std::max( 0.0, InSeconds ) / m_settings.TickSeconds );
-    m_floor = std::min( m_settings.MaxSlack, std::max( m_settings.MinSlack, std::ceil( 2.f * jitterTicks ) ) );
-    m_target = std::max( m_target, m_floor );
+    m_jitterFloor = std::min( m_settings.MaxSlack, std::max( m_settings.MinSlack, std::ceil( 2.f * jitterTicks ) ) );
+    if( !m_hasJitter )
+    {
+        // Not a measurement yet (the deviation starts at half the round trip): the link starts that
+        // deep and eases down as from the starting target, a quarter tick a second.
+        m_hasJitter = true;
+        m_grown = std::max( m_grown, m_jitterFloor );
+    }
+    if( m_jitterFloor >= m_floor )
+    {
+        m_floor = m_jitterFloor;
+        m_floorHeldTicks = 0;
+    }
+    m_target = std::max( m_grown, m_floor );
 }
 
 
