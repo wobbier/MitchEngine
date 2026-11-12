@@ -19,7 +19,7 @@ struct ScriptRaycastHit
 };
 
 // The ABI both sides were generated from (C# checks it: ScriptBridge.GetEngineAPIHash).
-constexpr uint64_t kScriptEngineAPIHash = 0x60FDE4D40324B46BULL;
+constexpr uint64_t kScriptEngineAPIHash = 0xD0D45BD59267EAEEULL;
 
 // Structs that cross: their layout is part of the ABI (C# checks the same sizes).
 static_assert( sizeof( EntityID ) == 8, "EntityID crosses into C#: its size is part of the script ABI" );
@@ -524,4 +524,13 @@ struct ScriptEngineAPI
     // keeps what it holds per world per world (Scripts.All, Entity.GetScript) and its predicted-event ledger per session
     int ( *World_GetId )() noexcept;
     int ( *Net_GetSessionId )() noexcept;
+
+    // Script inspector numbers (ME-341): a float / double / int field as the editor's number row, with what its
+
+    // [Unit], [LogRange], [Range] and [Widget] say. kind: 0 float, 1 double, 2 int (the value crosses as a double);
+
+    // unit and widget: Reflection::Unit and WidgetKind by value; flags: 1 min..max clamps, 2 softMin..softMax is the
+
+    // span a scrub and the fill bar cover, 4 log scale
+    bool ( *ImGui_Number )( const uint8_t* label, double* inOutValue, int kind, int unit, int widget, int flags, float min, float max, float softMin, float softMax ) noexcept;
 };

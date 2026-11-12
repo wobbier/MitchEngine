@@ -314,6 +314,25 @@ if [[ -f $layout_flow ]]; then
     rm -rf "$layout_dir"
 fi
 
+# Script unit fields (ME-341): C# fields with [Unit], [LogRange] and [Widget] draw as the unit
+# fields C++ numbers get, in a fresh project made from the Empty template (the flow writes its
+# own script and the editor builds it).
+script_units_flow="$here/../Tests/Editor/UX16ScriptUnits.edscript"
+if [[ -f $script_units_flow ]]; then
+    step "Script unit fields"
+    script_units_dir="$(mktemp -d)"
+    editor="$PWD/.build/Editor_Debug/Havana"
+    if ! "$here/Headless.sh" "$editor" --new-project Empty --name ScriptUnits --in "$script_units_dir" > .tmp/RunChecks.scriptunits.log 2>&1 \
+            || ! "$here/Headless.sh" "$editor" --project "$script_units_dir/ScriptUnits" --editor-exec "$script_units_flow" >> .tmp/RunChecks.scriptunits.log 2>&1 \
+            || ! grep -q "\[editor-exec\] PASSED" .tmp/RunChecks.scriptunits.log; then
+        grep -E "editor-exec|error CS|Assertion|Error" .tmp/RunChecks.scriptunits.log | tail -20
+        failed+=("Script unit fields")
+    else
+        echo "ok    UX16ScriptUnits (a fresh Empty project)"
+    fi
+    rm -rf "$script_units_dir"
+fi
+
 # Templates (SHIP-6): every engine template with checks under Tests/Templates/<Id>/ becomes a new
 # project outside the repo, as File > New Project would make it. Its flow plays it in the editor
 # (held keys move the player); Build Game ships it on the Retail Player, and a frame of that build,

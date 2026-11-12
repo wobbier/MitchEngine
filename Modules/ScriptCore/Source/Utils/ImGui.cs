@@ -37,6 +37,14 @@ public static unsafe class ImGui
         return changed;
     }
 
+    // The inspector's number row for a field with [Unit], [LogRange] or [Widget] (ImGui_Number in
+    // ScriptAPI.def). kind: 0 float, 1 double, 2 int.
+    internal static bool Number(string label, ref double value, int kind, in NumberRow row)
+    {
+        fixed (byte* p = Engine.Utf8(label, stackalloc byte[Engine.Utf8StackSize])) fixed (double* v = &value)
+            return Engine._api.ImGui_Number(p, v, kind, (int)row.Unit, (int)row.Widget, row.Flags, row.Min, row.Max, row.SoftMin, row.SoftMax) != 0;
+    }
+
     /// <summary>A float slider.</summary>
     public static bool SliderFloat(string label, ref float value, float min, float max)
     {

@@ -497,6 +497,8 @@ ME_FIELD( Range ).Unit( Reflection::Unit::Meters ).Log().SoftRange( 0.5f, 50.f )
 
 Leave the unit out of `Display()`: the value shows it.
 
+C# script fields say the same with attributes (UX-16): `[Unit(Unit.Meters)]`, `[LogRange(0.5f, 50f)]`, `[Range(0.01f, 1000f)]` and `[Widget(WidgetKind.Slider)]` reach this same row through the script inspector (`Docs/Scripting-DotNet.md`, "Numbers that mean something"; `Tests/Editor/UX16ScriptUnits.edscript`). They have no `.Default`.
+
 **Show a colour** (UX-14): mark the field `.Color()` (sRGB 0..1, as shown) or `.HDR()` (may go above 1) and the inspector draws the swatch and popover. In your own UI, call `MeWidgets::ColorSwatchPopover( "##tint", rgb, 3, hdr, "Tint" )` after `HavanaUtils::Label`; it returns true on the frame the colour changes, and the inspector's diff makes each gesture one undo step.
 
 **Edit a gradient or a curve** (UX-15): call `MeWidgets::GradientEditor( "Caption", stops, options )` or `MeWidgets::CurveEditor( "Caption", keys, options )` (each draws its own caption row). For data with a fixed shape, constrain the editor rather than faking freedom: build the stops or keys from your fields each frame, pass `FixedPositions` with `MinStops == MaxStops` (or `LockX`, `LockedKeys`, `Tangents = false`), and write the fields back when it returns true (`ParticleInspector.cpp`). When a widget's own rows hold several items, wrap them in `ItemLog::PushScope( caption, part )` / `PopScope()` so automation finds them as `Caption/Part/Item`.

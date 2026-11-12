@@ -1009,7 +1009,7 @@ Keys, the mouse and the project's input actions (Engine/Docs/Input.md).
 
 ## Inspector
 
-The script inspector: every public field as a Havana property row, matching the C++ reflection inspector (ranges, tooltips, headers, colors, references, lists, nested types).
+The script inspector: every public field as a Havana property row, matching the C++ reflection inspector (ranges, units, tooltips, headers, colors, references, lists, nested types).
 
 - `DrawDefault(System.Object)` (method): Draws every public field of target as inspector rows (what a script's inspector shows by default).
 
@@ -1399,6 +1399,14 @@ Localization (PLAY-6): text by key from the string tables (Assets/Localization/<
 - `Get(System.String)` (method): The text for a key in the current language (the key itself when there's no translation).
 - `Language` (property): "" = none. Setting it changes the player's Language setting.
 - `Languages` (property): The language codes with string tables.
+
+## LogRangeAttribute
+
+Draws a float, double or int field as a unit field that scrubs and fills in log space from Min to Max (Min at least 0), for values that span orders of magnitude. Alone, the range also clamps the value; with a [Range] on the same field, [Range] clamps and this is only the span a scrub and the fill bar cover.
+
+- `(constructor)(System.Single,System.Single)` (method): A log scale from min to max.
+- `Max` (field): Where the log scale ends.
+- `Min` (field): Where the log scale starts (0 or more).
 
 ## Mesh
 
@@ -2227,6 +2235,44 @@ A view model: values RML binds ({{ key }}) and events it raises.
 - `Set(System.String,System.Double)` (method): Sets a number.
 - `Set(System.String,System.String)` (method): Sets a string.
 
+## Unit
+
+What a number means. The inspector shows, types and scrubs a [Unit] field in its unit; the stored value is what the script reads, converted only where a unit says so (Radians, LinearGain, Percent and PitchRatio store one thing and show another). The values match the engine's Reflection::Unit and are only ever added to.
+
+- `Decibels` (field): Decibels.
+- `Degrees` (field): Degrees.
+- `DegreesPerSecond` (field): Degrees per second.
+- `EV` (field): Exposure value, in stops.
+- `Frames` (field): Frames.
+- `FStop` (field): An aperture, shown as f/N.
+- `Hertz` (field): Hertz.
+- `Hours` (field): Hours.
+- `Kelvin` (field): Colour temperature in kelvin.
+- `Kilograms` (field): Kilograms.
+- `LinearGain` (field): Stored as a linear amplitude (1 is 0 dB), shown in decibels.
+- `Meters` (field): Metres (typed as mm, cm, m or km).
+- `MetersPerSecond` (field): Metres per second.
+- `MetersPerSecondSq` (field): Metres per second squared.
+- `Millimeters` (field): Millimetres (sensor sizes, focal lengths).
+- `Milliseconds` (field): Milliseconds.
+- `Multiplier` (field): A multiplier, shown with an x.
+- `Newtons` (field): Newtons.
+- `None` (field): A plain number.
+- `Percent` (field): Stored 0..1, shown 0..100 %.
+- `PerMeter` (field): Per metre (densities, fog extinction).
+- `PitchRatio` (field): Stored as a playback-rate ratio, shown in semitones.
+- `Pixels` (field): Pixels.
+- `Radians` (field): Stored in radians, shown in degrees.
+- `Seconds` (field): Seconds.
+- `Texels` (field): Texels.
+
+## UnitAttribute
+
+Says what a float, double or int field means, e.g. [Unit(Unit.Meters)]: the inspector draws it as a unit field that shows "2.5 m", takes typed values with units ("250 cm") and scrubs from its label.
+
+- `(constructor)(ScriptCore.Unit)` (method): The field is a number in this unit.
+- `Unit` (field): The field's unit.
+
 ## UpscaleFilter
 
 How a camera's scaled-down image is stretched to its output.
@@ -2256,6 +2302,21 @@ A coroutine's yield: resume on the first frame the condition holds.
 
 - `(constructor)(System.Func{System.Boolean})` (method): Waits until condition returns true.
 - `Condition` (field): Checked once a frame.
+
+## WidgetAttribute
+
+Picks the widget a float, double or int field is drawn with, e.g. [Widget(WidgetKind.Scrub)] for a unit field on a plain number, or [Widget(WidgetKind.Slider)] to keep a slider on a field with a [Unit].
+
+- `(constructor)(ScriptCore.WidgetKind)` (method): The field is drawn with this widget.
+- `Kind` (field): The widget asked for.
+
+## WidgetKind
+
+The widget a number field asks for with [Widget]. The values match the engine's Reflection::WidgetKind and are only ever added to.
+
+- `Auto` (field): The inspector picks: the unit field for a [Unit] or [LogRange] field, a slider for a [Range] alone, else a drag box.
+- `Scrub` (field): The unit field: scrub the label or the value, type a value with units, see the range as a fill bar.
+- `Slider` (field): A classic slider over the field's [Range] (or [LogRange]).
 
 ## WindowMode
 

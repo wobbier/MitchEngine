@@ -1549,6 +1549,31 @@ namespace ReflectionUI
         ImGui::PopID();
         return changed;
     }
+
+
+    bool ScriptNumberRow( const char* InLabel, double& InOutValue, ScriptInspectorRows::NumberKind InKind, const Reflection::FieldInfo& InField )
+    {
+        // Drawn as the reflected C++ type the C# field matches, so both inspectors share one path.
+        switch( InKind )
+        {
+        case ScriptInspectorRows::NumberKind::Float:
+        {
+            float value = static_cast<float>( InOutValue );
+            if( !DrawValue( InLabel, &InField, Reflection::GetValueOps<float>(), &value, false ) ) return false;
+            InOutValue = value;
+            return true;
+        }
+        case ScriptInspectorRows::NumberKind::Int:
+        {
+            int32_t value = static_cast<int32_t>( std::llround( InOutValue ) );
+            if( !DrawValue( InLabel, &InField, Reflection::GetValueOps<int32_t>(), &value, false ) ) return false;
+            InOutValue = value;
+            return true;
+        }
+        default:
+            return DrawValue( InLabel, &InField, Reflection::GetValueOps<double>(), &InOutValue, false );
+        }
+    }
 }
 
 #endif

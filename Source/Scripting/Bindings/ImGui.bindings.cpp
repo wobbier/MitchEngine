@@ -11,6 +11,9 @@
 #include <vector>
 
 #include "Scripting/ScriptInspectorRows.h"
+#if USING( ME_EDITOR )
+#include <Widgets/ScrubField.h>
+#endif
 #include "Scripting/Bindings/BindingContext.h"
 #include "Engine/World.h"
 #include "ECS/Entity.h"
@@ -399,6 +402,52 @@ static bool Eng_ImGui_AssetRef( const uint8_t* inLabel, uint8_t* inOutPath, int 
 }
 
 
+// The C# attribute enums name these by value (ScriptCore's Unit and WidgetKind, Attributes.cs).
+static_assert( static_cast<int>( Reflection::Unit::PerMeter ) == 25 && static_cast<int>( Reflection::Unit::Count ) == 26, "Reflection::Unit changed: update ScriptCore's Unit enum and its test to match" );
+static_assert( static_cast<int>( Reflection::WidgetKind::Slider ) == 2 && static_cast<int>( Reflection::WidgetKind::Count ) == 3, "Reflection::WidgetKind changed: update ScriptCore's WidgetKind enum and its test to match" );
+
+static bool Eng_ImGui_Number( const uint8_t* inLabel, double* inOutValue, int inKind, int inUnit, int inWidget, int inFlags, float inMin, float inMax, float inSoftMin, float inSoftMax ) noexcept
+{
+#if USING( ME_EDITOR )
+    const char* label = reinterpret_cast<const char*>( inLabel );
+    // What the attributes say, as the metadata a reflected C++ field carries. A unit or widget
+    // this engine doesn't know (a newer ScriptCore) draws as a plain number.
+    Reflection::FieldInfo field;
+    field.Name = label;
+    field.DisplayName = label;
+    field.FieldUnit = inUnit > 0 && inUnit < static_cast<int>( Reflection::Unit::Count ) ? static_cast<Reflection::Unit>( inUnit ) : Reflection::Unit::None;
+    field.Widget = inWidget > 0 && inWidget < static_cast<int>( Reflection::WidgetKind::Count ) ? static_cast<Reflection::WidgetKind>( inWidget ) : Reflection::WidgetKind::Auto;
+    field.HasRange = ( inFlags & 1 ) != 0 && inMin < inMax;
+    field.Min = inMin;
+    field.Max = inMax;
+    field.HasSoftRange = ( inFlags & 2 ) != 0 && inSoftMin < inSoftMax;
+    field.SoftMin = inSoftMin;
+    field.SoftMax = inSoftMax;
+    // A log scale needs a span that doesn't start below zero.
+    field.LogScale = ( inFlags & 4 ) != 0 && ( field.HasSoftRange ? inSoftMin >= 0.f : field.HasRange && inMin >= 0.f );
+    const ScriptInspectorRows::NumberKind kind = inKind == 1 ? ScriptInspectorRows::NumberKind::Double : inKind == 2 ? ScriptInspectorRows::NumberKind::Int : ScriptInspectorRows::NumberKind::Float;
+    if( ScriptInspectorRows::NumberRow )
+    {
+        return ScriptInspectorRows::NumberRow( label, *inOutValue, kind, field );
+    }
+    // Without the editor's row: the unit field itself, on the same metadata.
+    MeWidgets::NumberSpec spec;
+    spec.FieldUnit = field.FieldUnit;
+    spec.HasRange = field.HasRange;
+    spec.Min = field.Min;
+    spec.Max = field.Max;
+    spec.HasSoftRange = field.HasSoftRange;
+    spec.SoftMin = field.SoftMin;
+    spec.SoftMax = field.SoftMax;
+    spec.Log = field.LogScale;
+    spec.Integer = kind == ScriptInspectorRows::NumberKind::Int;
+    return MeWidgets::UnitRow( label, *inOutValue, spec );
+#else
+    return false;
+#endif
+}
+
+
 void Register_ImGuiBindings( ScriptEngineAPI& inAPI )
 {
     inAPI.ImGui_String        = Eng_ImGui_String;
@@ -421,6 +470,7 @@ void Register_ImGuiBindings( ScriptEngineAPI& inAPI )
     inAPI.ImGui_SameLine      = Eng_ImGui_SameLine;
     inAPI.ImGui_EntityRef     = Eng_ImGui_EntityRef;
     inAPI.ImGui_AssetRef      = Eng_ImGui_AssetRef;
+    inAPI.ImGui_Number        = Eng_ImGui_Number;
     inAPI.ImGui_Float    = Eng_ImGui_Float;
     inAPI.ImGui_Int      = Eng_ImGui_Int;
     inAPI.ImGui_Bool     = Eng_ImGui_Bool;

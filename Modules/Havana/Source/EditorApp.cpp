@@ -80,6 +80,7 @@ EditorApp::EditorApp( int argc, char** argv )
     // The script inspector's entity/asset rows use the editor's reflection rows (drag-drop, pick).
     ScriptInspectorRows::EntityRow = &ReflectionUI::EntityGuidRow;
     ScriptInspectorRows::AssetRow = &ReflectionUI::AssetPathRow;
+    ScriptInspectorRows::NumberRow = &ReflectionUI::ScriptNumberRow;
 #endif
 
     // 0x0100 is the default, so we put the transform component decently high up.

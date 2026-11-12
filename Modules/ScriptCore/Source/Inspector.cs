@@ -58,9 +58,68 @@ internal static class FieldReflection
 }
 
 
+// What a number field's [Unit], [LogRange], [Range] and [Widget] ask of its inspector row, as
+// ImGui_Number takes it.
+internal readonly struct NumberRow
+{
+    public const int HasRange = 1, HasSoftRange = 2, Log = 4;
+
+    public readonly Unit Unit;
+    public readonly WidgetKind Widget;
+    public readonly int Flags;
+    public readonly float Min, Max, SoftMin, SoftMax;
+
+    private NumberRow(Unit unit, WidgetKind widget, int flags, float min, float max, float softMin, float softMax)
+    {
+        Unit = unit; Widget = widget; Flags = flags; Min = min; Max = max; SoftMin = softMin; SoftMax = softMax;
+    }
+
+    // False for a field without [Unit], [LogRange] or [Widget] (and for list elements): it keeps
+    // the plain drag box, or the slider of a [Range] alone.
+    public static bool TryFrom(FieldInfo? field, out NumberRow row)
+    {
+        row = default;
+        if (field == null) return false;
+        var unit = field.GetCustomAttribute<UnitAttribute>(true);
+        var log = field.GetCustomAttribute<LogRangeAttribute>(true);
+        var widget = field.GetCustomAttribute<WidgetAttribute>(true);
+        if (unit == null && log == null && widget == null) return false;
+
+        var range = field.GetCustomAttribute<RangeAttribute>(true);
+        int flags = 0;
+        float min = 0f, max = 0f, softMin = 0f, softMax = 0f;
+        if (range != null)
+        {
+            flags |= HasRange;
+            min = range.Min;
+            max = range.Max;
+        }
+        if (log != null)
+        {
+            flags |= Log;
+            if (range != null)
+            {
+                // [Range] clamps; the log range is the span scrubbed and filled.
+                flags |= HasSoftRange;
+                softMin = log.Min;
+                softMax = log.Max;
+            }
+            else
+            {
+                flags |= HasRange;
+                min = log.Min;
+                max = log.Max;
+            }
+        }
+        row = new NumberRow(unit?.Unit ?? Unit.None, widget?.Kind ?? WidgetKind.Auto, flags, min, max, softMin, softMax);
+        return true;
+    }
+}
+
+
 /// <summary>
 /// The script inspector: every public field as a Havana property row, matching the C++
-/// reflection inspector (ranges, tooltips, headers, colors, references, lists, nested types).
+/// reflection inspector (ranges, units, tooltips, headers, colors, references, lists, nested types).
 /// </summary>
 public static class Inspector
 {
@@ -127,6 +186,13 @@ public static class Inspector
         if (t == typeof(float))
         {
             float v = (float)(value ?? 0f);
+            if (NumberRow.TryFrom(attributes, out var row))
+            {
+                double number = v;
+                if (!ImGui.Number(label, ref number, 0, row)) return false;
+                value = (float)number;
+                return true;
+            }
             bool changed = range != null ? ImGui.SliderFloat(label, ref v, range.Min, range.Max) : ImGui.Float(label, ref v);
             if (changed) value = v;
             return changed;
@@ -134,12 +200,25 @@ public static class Inspector
         if (t == typeof(double))
         {
             double v = (double)(value ?? 0.0);
+            if (NumberRow.TryFrom(attributes, out var row))
+            {
+                if (!ImGui.Number(label, ref v, 1, row)) return false;
+                value = v;
+                return true;
+            }
             if (ImGui.Double(label, ref v)) { value = v; return true; }
             return false;
         }
         if (t == typeof(int))
         {
             int v = (int)(value ?? 0);
+            if (NumberRow.TryFrom(attributes, out var row))
+            {
+                double number = v;
+                if (!ImGui.Number(label, ref number, 2, row)) return false;
+                value = (int)Math.Clamp(Math.Round(number), int.MinValue, int.MaxValue);
+                return true;
+            }
             bool changed = range != null ? ImGui.SliderInt(label, ref v, (int)range.Min, (int)range.Max) : ImGui.Int(label, ref v);
             if (changed) value = v;
             return changed;

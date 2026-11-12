@@ -1,6 +1,7 @@
 #pragma once
 #include "Dementia.h"
 #include "Reflection/Reflection.h"
+#include "Scripting/ScriptInspectorRows.h"
 #include <functional>
 #include <string>
 #include <vector>
@@ -93,6 +94,9 @@ namespace ReflectionUI
     // app): the same entity and asset rows, on the GUID/path representations script fields store.
     bool EntityGuidRow( const char* InLabel, uint64_t& InOutGuid );
     bool AssetPathRow( const char* InLabel, std::string& InOutPath, const char* InExtensions );
+    // A script's number field (ME-341) as the row a reflected C++ number with the same metadata
+    // gets: the unit field, or a classic slider when the field asks for one.
+    bool ScriptNumberRow( const char* InLabel, double& InOutValue, ScriptInspectorRows::NumberKind InKind, const Reflection::FieldInfo& InField );
 }
 
 #endif

@@ -1,0 +1,73 @@
+# UX-16 (ME-341): C# script fields with [Unit], [LogRange] and [Widget] get the unit field the
+# C++ inspector's numbers have. Run in a fresh project made from the Empty template (RunChecks
+# "Script unit fields"): the flow writes its own script, so it needs no project of its own.
+#   Havana --new-project Empty --name ScriptUnits --in <folder>
+#   Havana --project <folder>/ScriptUnits --editor-exec Engine/Tests/Editor/UX16ScriptUnits.edscript
+wait-log Project: | 60
+wait 20
+write-file Assets/Scripts/UnitProbe.cs | using ScriptCore; public class UnitProbe : Script { [Unit(Unit.Meters)] public float Reach = 2.5f; [LogRange(0.1f, 1000f)] [Unit(Unit.Hertz)] public float Cutoff = 100f; [Range(0f, 2f)] [Unit(Unit.Percent)] public float Mix = 0.5f; [Widget(WidgetKind.Scrub)] public int Count = 3; [Unit(Unit.Radians)] public double Turn = 0.5; [Range(0f, 10f)] [Unit(Unit.Seconds)] [Widget(WidgetKind.Slider)] public float Fade = 2f; [Range(0f, 10f)] public float Plain = 4f; }
+wait-log Scripts: hot reloaded | 3600
+assert-build-errors 0
+assert-script-type UnitProbe
+create Probe
+add-component ScriptComponent
+set ScriptComponent.ScriptName "UnitProbe"
+select Probe
+wait 10
+# (script-assert also creates the instance when .NET booted after the entity was made)
+script-assert Reach | 2.5
+wait 5
+
+# Each field shows its value in its unit; Percent and Radians show what they convert to.
+imgui-assert-value ScriptComponent/Reach | 2.5 m
+imgui-assert-value ScriptComponent/Cutoff | 100 Hz
+imgui-assert-value ScriptComponent/Mix | 50%
+imgui-assert-value ScriptComponent/Count | 3
+imgui-assert-value ScriptComponent/Turn | 28.6°
+
+# Typed entry converts units and reaches the script's field; the wrong kind is refused.
+imgui-type ScriptComponent/Reach | 150 cm
+script-assert Reach | 1.5
+imgui-assert-value ScriptComponent/Reach | 1.5 m
+imgui-type ScriptComponent/Reach | 5 kg
+script-assert Reach | 1.5
+imgui-type ScriptComponent/Turn | 90
+script-assert Turn | 1.5708
+imgui-assert-value ScriptComponent/Turn | 90°
+
+# The label scrubs the value.
+imgui-scrub ScriptComponent/Reach:label | 60
+script-assert Reach | != 1.5
+
+# [LogRange] alone clamps, and scrubs in log space: 60 px from 1 Hz stays near 10 Hz (a linear
+# scrub across 0.1..1000 Hz would pass 200 Hz).
+imgui-type ScriptComponent/Cutoff | 5000
+script-assert Cutoff | 1000
+imgui-type ScriptComponent/Cutoff | 1
+script-assert Cutoff | 1
+imgui-scrub ScriptComponent/Cutoff:label | 60
+script-assert Cutoff | 10 ~ 6
+
+# [Range] clamps a unit field in stored units: 2 is 200%.
+imgui-type ScriptComponent/Mix | 75
+script-assert Mix | 0.75
+imgui-type ScriptComponent/Mix | 500
+script-assert Mix | 2
+imgui-assert-value ScriptComponent/Mix | 200%
+
+# [Widget(WidgetKind.Scrub)] gives a plain int the unit field; it stays whole.
+imgui-type ScriptComponent/Count | 7.6
+script-assert Count | 8
+imgui-assert-value ScriptComponent/Count | 8
+imgui-scrub ScriptComponent/Count:label | 40
+script-assert Count | != 8
+
+# [Widget(WidgetKind.Slider)] keeps the classic slider on a field with a unit (it shows the bare
+# number), and a [Range] alone is the slider it always was.
+imgui-assert-value ScriptComponent/Fade | 2
+imgui-drag ScriptComponent/Fade | 40 0
+script-assert Fade | != 2
+imgui-drag ScriptComponent/Plain | 40 0
+script-assert Plain | != 4
+
+panel-screenshot Properties | .tmp/UX16-ScriptUnits.png

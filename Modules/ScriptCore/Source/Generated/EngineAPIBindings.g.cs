@@ -9,7 +9,7 @@ namespace ScriptCore;
 public unsafe struct EngineAPIBindings
 {
     // The ABI both sides were generated from (C++: kScriptEngineAPIHash).
-    public const ulong AbiHash = 0x60FDE4D40324B46BUL;
+    public const ulong AbiHash = 0xD0D45BD59267EAEEUL;
 
     // Core
     public delegate* unmanaged<byte*, void> Log;
@@ -503,6 +503,15 @@ public unsafe struct EngineAPIBindings
     // keeps what it holds per world per world (Scripts.All, Entity.GetScript) and its predicted-event ledger per session
     public delegate* unmanaged<int> World_GetId;
     public delegate* unmanaged<int> Net_GetSessionId;
+
+    // Script inspector numbers (ME-341): a float / double / int field as the editor's number row, with what its
+
+    // [Unit], [LogRange], [Range] and [Widget] say. kind: 0 float, 1 double, 2 int (the value crosses as a double);
+
+    // unit and widget: Reflection::Unit and WidgetKind by value; flags: 1 min..max clamps, 2 softMin..softMax is the
+
+    // span a scrub and the fill bar cover, 4 log scale
+    public delegate* unmanaged<byte*, double*, int, int, int, int, float, float, float, float, byte> ImGui_Number;
 }
 
 // The sizes C++ static_asserts for the structs that cross (checked when the API is bound).
