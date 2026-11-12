@@ -26,6 +26,29 @@ Tools/NixEnv.sh ./.build/Editor_Debug/Havana --project ~/Projects/MyGame
 With no game around the clone, `DevShell.sh` and `NixEnv.sh` use the clone itself
 as their root, and `BuildProject.sh` builds `MitchEngine.make`.
 
+## Starting the editor you built
+
+A Linux dev build of Havana or the Player only finds its libraries (Wayland, X11, the
+Vulkan loader, ...) inside the SDK environment. Started directly from a plain terminal or
+a file manager it stops before `main` with
+`error while loading shared libraries: libwayland-egl.so.1`. `Tools/Havana.sh` is the
+one-step launcher: it enters the environment and runs the newest of
+`.build/Editor_Release/Havana` and `.build/Editor_Debug/Havana` (`HAVANA_CONFIG=Debug`
+or `Release` to choose), from any working directory, and hands its arguments to Havana.
+
+```bash
+Tools/Havana.sh                                # engine checkout: the Project Hub
+Tools/Havana.sh --project ~/Projects/MyGame    # any project
+Engine/Tools/Havana.sh                         # a game checkout: that game's editor
+```
+
+It picks the checkout like `DevShell.sh`: the game around the working directory, else the
+game around the engine, else the engine clone. A desktop entry or a file manager can point
+at the script (`Exec=/path/to/Tools/Havana.sh`); with no terminal, a missing build or a
+missing Nix is reported through `notify-send` when it's installed. For anything else,
+`Tools/NixEnv.sh <command>` runs any built binary the same way. Shipped builds don't need
+any of this: Build Game bundles the libraries and a launcher ([Building](Building.md)).
+
 ## VS Code and command line
 
 Install Nix and VS Code's C/C++ extension (`ms-vscode.cpptools`), initialize the
