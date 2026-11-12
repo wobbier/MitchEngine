@@ -283,6 +283,8 @@ private:
     // Per state: the bindings' own press last frame, and a toggled action's latch.
     std::vector<uint8_t> m_rawPressed;
     std::vector<uint8_t> m_toggled;
+    // Per state: held when a rebind ended, so idle until it reads released (ME-309).
+    std::vector<uint8_t> m_awaitRelease;
     bool m_toggleHolds = false;
     struct LatchedEdges
     {

@@ -538,6 +538,7 @@ void InputActionSystem::Resolve()
     }
     m_rawPressed.assign( m_states.size(), 0 );
     m_toggled.assign( m_states.size(), 0 );
+    m_awaitRelease.assign( m_states.size(), 0 );
 }
 
 
@@ -576,6 +577,8 @@ void InputActionSystem::Update( const InputDeviceState& InDevices, float InDelta
                 }
                 SetBindingOverride( rebind.Action, rebind.Binding, rebind.Part, bound );
             }
+            // After the override: resolving the map again clears the flags.
+            std::fill( m_awaitRelease.begin(), m_awaitRelease.end(), 1 );
             if( rebind.Done )
             {
                 rebind.Done( bound );
@@ -592,7 +595,9 @@ void InputActionSystem::Update( const InputDeviceState& InDevices, float InDelta
         {
             InputActionState& state = m_states[action.State];
             Vector2 value;
-            if( isEnabled )
+            // An action held through a rebind is read even in a disabled context, to see it let go.
+            uint8_t& awaitRelease = m_awaitRelease[action.State];
+            if( isEnabled || ( awaitRelease && !rebinding ) )
             {
                 for( const ResolvedBinding& binding : action.Bindings )
                 {
@@ -601,6 +606,19 @@ void InputActionSystem::Update( const InputDeviceState& InDevices, float InDelta
                     {
                         value = candidate;
                     }
+                }
+            }
+            // A control held when a rebind ended (the new control, or the one that cancelled it)
+            // isn't a fresh press: its actions stay idle until they read released once.
+            if( awaitRelease && !rebinding )
+            {
+                if( Magnitude( value, state.Type ) >= action.PressThreshold )
+                {
+                    value = Vector2();
+                }
+                else
+                {
+                    awaitRelease = 0;
                 }
             }
             // The bindings' own press; a toggled button flips on each one instead (a disabled
@@ -811,6 +829,7 @@ void InputActionSystem::CancelRebind()
     }
     Rebind rebind = std::move( m_rebind );
     m_rebind = Rebind();
+    std::fill( m_awaitRelease.begin(), m_awaitRelease.end(), 1 );
     if( rebind.Done )
     {
         rebind.Done( "" );

@@ -270,6 +270,60 @@ TEST_CASE( "Input: modifiers, and higher-priority contexts consume their control
     CHECK( actions.GetAction( "Move" ).GetValue() == doctest::Approx( 0.f ) );
 }
 
+TEST_CASE( "Input: a control held through a rebind is not a fresh press after it" )
+{
+    // ME-309: gamepad Start cancels a rebind and is also Pause.
+    InputActionSystem actions;
+    actions.SetMap( GameMap() );
+    CHECK( actions.SetBindingOverride( "Pause", 0, "", "Gamepad/Start" ) );
+    InputDeviceState devices;
+    devices.Gamepads[0].Connected = true;
+    bool& start = devices.Gamepads[0].Buttons[static_cast<size_t>( GamepadButton::Start )];
+    actions.Update( devices, 0.016f );
+
+    std::string bound = "pending";
+    const auto done = [&bound]( const std::string& InControl ) { bound = InControl; };
+    actions.StartInteractiveRebind( "Jump", 0, "", done, { "Keyboard/Escape", "Gamepad/Start" } );
+    start = true;
+    actions.Update( devices, 0.016f );
+    CHECK( bound.empty() );
+    CHECK_FALSE( actions.IsRebinding() );
+    // Start stays down for a few frames: no Pause, and no press edge for a fixed step either.
+    for( int frame = 0; frame < 5; ++frame )
+    {
+        actions.Update( devices, 0.016f );
+        CHECK_FALSE( actions.GetAction( "Pause" ).IsPressed() );
+        CHECK_FALSE( actions.GetAction( "Pause" ).WasPressed() );
+    }
+    // Other actions are not held up by it.
+    Key( devices, "W", true );
+    actions.Update( devices, 0.016f );
+    CHECK( actions.GetAction( "Move" ).GetVector2().y == doctest::Approx( 1.f ) );
+    CHECK_FALSE( actions.GetAction( "Pause" ).IsPressed() );
+
+    start = false;
+    actions.Update( devices, 0.016f );
+    CHECK_FALSE( actions.GetAction( "Pause" ).WasReleased() );
+    start = true;
+    actions.Update( devices, 0.016f );
+    CHECK( actions.GetAction( "Pause" ).WasPressed() );
+    start = false;
+    actions.Update( devices, 0.016f );
+
+    // The same for a rebind cancelled from code (a menu closing) while a control is down.
+    actions.StartInteractiveRebind( "Jump", 0, "", done );
+    actions.Update( devices, 0.016f );
+    start = true;
+    actions.CancelRebind();
+    actions.Update( devices, 0.016f );
+    CHECK_FALSE( actions.GetAction( "Pause" ).IsPressed() );
+    start = false;
+    actions.Update( devices, 0.016f );
+    start = true;
+    actions.Update( devices, 0.016f );
+    CHECK( actions.GetAction( "Pause" ).WasPressed() );
+}
+
 TEST_CASE( "Input: interactive rebinding, overrides that persist, and map files" )
 {
     InputActionSystem actions;
@@ -285,8 +339,14 @@ TEST_CASE( "Input: interactive rebinding, overrides that persist, and map files"
     CHECK( bound == "Keyboard/K" );
     CHECK_FALSE( actions.IsRebinding() );
     CHECK_FALSE( actions.GetAction( "Jump" ).IsPressed() );   // actions are idle while rebinding
+    // The press that bound K isn't a Jump: the action waits for the key to come up.
     actions.Update( devices, 0.016f );
-    CHECK( actions.GetAction( "Jump" ).IsPressed() );
+    CHECK_FALSE( actions.GetAction( "Jump" ).IsPressed() );
+    Key( devices, "K", false );
+    actions.Update( devices, 0.016f );
+    Key( devices, "K", true );
+    actions.Update( devices, 0.016f );
+    CHECK( actions.GetAction( "Jump" ).WasPressed() );
     CHECK( actions.GetBindingDisplay( "Jump", 0 ) == "K" );
     Key( devices, "K", false );
     Key( devices, "Space", true );
