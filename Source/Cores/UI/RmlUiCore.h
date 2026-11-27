@@ -107,6 +107,13 @@ public:
     // PLAY-7: every document's body gets the high-contrast class (the stock styles honour it).
     void SetHighContrast( bool InHighContrast );
     bool GetHighContrast() const { return m_highContrast; }
+    // Multisampling of the UI's render target, in samples: 0 or 1 (off), 2, 4, 8 or 16; anything
+    // else rounds down. It smooths the edges of rotated and transformed boxes, borders and clip
+    // masks, which are otherwise hard polygon edges (text is filtered either way). The backend
+    // may give fewer samples than asked: GetActiveAntialiasing is what the target got.
+    void SetAntialiasing( int InSamples );
+    int GetAntialiasing() const { return m_antialiasing; }
+    int GetActiveAntialiasing() const { return m_targetSamples; }
     void SetLanguage( const std::string& InCode );
     const std::string& GetLanguage() const { return m_language; }
     void InjectUiKey( int InKeyIdentifier, int InModifiers = 0 );
@@ -158,6 +165,9 @@ private:
     bgfx::TextureHandle m_colorTexture = BGFX_INVALID_HANDLE;
     uint16_t m_targetWidth = 0;
     uint16_t m_targetHeight = 0;
+    int m_antialiasing = 4;     // requested samples
+    int m_targetRequest = -1;   // the request the target was built for
+    int m_targetSamples = 0;    // what the backend supported
 
     // Changed asset paths collected from AssetsChangedEvent, consumed in Update.
     std::vector<std::string> m_changedUIFiles;

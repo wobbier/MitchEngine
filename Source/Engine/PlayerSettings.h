@@ -20,6 +20,8 @@ class RmlUiCore;
 //   Graphics.VSync              bool, wait for the display's refresh (game builds; on by default)
 //   Graphics.MaxFrameRate       0..1000 frames a second; 0 = no player cap (the project's
 //                               Engine.cfg MaxFrameRate, uncapped without one). --max-fps wins
+//   Graphics.UIAntialiasing     0, 2, 4, 8 or 16: samples for the UI's render target (4 by default),
+//                               which smooths rotated and transformed UI edges
 //   Audio.Master|Music|SFX|UI|Voice   0..1, scaling the project's bus mix
 //   Language                    "" or a string table code (Assets/UI/Strings/<code>.json)
 //   Accessibility.TextScale     0.5..3, the UI's dp text scale

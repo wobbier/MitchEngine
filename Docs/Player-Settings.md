@@ -38,6 +38,7 @@ The player's own choices (graphics quality, volumes, rebinds, language, accessib
 | `Graphics.Upscale` | string, `""` = each camera's | `HardwareBudget::SetPlayerGraphics`: `Bilinear`, `Nearest`, `Pixel` or `Sharp` replaces each camera's filter |
 | `Graphics.VSync` | bool, `true` | `Engine::ApplyPlayerFrameLimits` (through `Targets::FrameLimits`, with `MaxFrameRate`): `BGFXRenderer::SetVSyncEnabled`. Game builds only: the editor keeps its own VSync checkbox, a server has no display |
 | `Graphics.MaxFrameRate` | number 0..1000, `0` | `Engine::ApplyPlayerFrameLimits`: `SetMaxFrameRate`; `0` is no player cap, which restores the project's `Engine.cfg` `MaxFrameRate` (uncapped without one). `--max-fps` keeps its cap whatever this says. Game builds only |
+| `Graphics.UIAntialiasing` | number 0..16, `4` | `RmlUiCore::SetAntialiasing`: samples for the UI's render target (0, 2, 4, 8 or 16; other values round down). Smooths rotated and transformed UI edges; the backend may give fewer |
 | `Audio.Master`, `Audio.Music`, `Audio.SFX`, `Audio.UI`, `Audio.Voice` | number 0..1 | `AudioCore::SetPlayerVolume` |
 | `Language` | string, `""` = no table | `RmlUiCore::SetLanguage` (only when it changes: a switch reloads every document) |
 | `Accessibility.TextScale` | number 0.5..3 | `RmlUiCore::SetTextScale` |

@@ -27,6 +27,7 @@
 #include <cstring>
 #include <algorithm>
 #include "Cores/PhysicsCore.h"
+#include "Cores/UI/RmlUiCore.h"
 #include "Components/Graphics/Terrain.h"
 #include "Components/Graphics/TerrainFoliage.h"
 #include "Materials/StandardMaterial.h"
@@ -1574,6 +1575,30 @@ void RenderCore::OnEditorInspect()
         {
             ImGui::SetTooltip( "Composites the HTML UI over the main camera" );
         }
+#if USING( ME_RMLUI )
+        if( RmlUiCore* ui = GetWorld().GetCore<RmlUiCore>() )
+        {
+            const char* uiLevels[] = { "Off", "2x", "4x", "8x", "16x" };
+            const int uiSamples[] = { 0, 2, 4, 8, 16 };
+            int uiLevel = 0;
+            for( int i = 0; i < 5; ++i )
+            {
+                if( uiSamples[i] == ui->GetAntialiasing() )
+                {
+                    uiLevel = i;
+                }
+            }
+            HavanaUtils::Label( "Game UI MSAA" );
+            if( ImGui::Combo( "##GameUIMSAA", &uiLevel, uiLevels, 5 ) )
+            {
+                ui->SetAntialiasing( uiSamples[uiLevel] );
+            }
+            if( ImGui::IsItemHovered() )
+            {
+                ImGui::SetTooltip( "Samples for the HTML UI's render target: smooths rotated and transformed UI edges. In use: %dx", std::max( 1, ui->GetActiveAntialiasing() ) );
+            }
+        }
+#endif
         const char* levels[] = { "Off", "2x", "4x", "8x", "16x" };
         int level = static_cast<int>( renderer.GetMSAALevel() );
         HavanaUtils::Label( "Backbuffer MSAA" );

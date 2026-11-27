@@ -2,6 +2,10 @@
 
 > Shown by Help > What's New, and once by itself whenever this page changes (ED-3). Newest first.
 
+## Late November 2026: smooth UI edges
+
+- The game UI is multisampled (4x by default), so rotated and transformed boxes and borders no longer stair-step. Players set it with `Graphics.UIAntialiasing`; in the editor it is Game UI MSAA on the RenderCore.
+
 ## November 2026: compute shaders
 
 - Compute shaders: `.comp` files compile, cook and hot reload like other shaders, and a `Compute` hardware cap turns them off.

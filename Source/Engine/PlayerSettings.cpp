@@ -112,6 +112,10 @@ namespace
         {
             return std::make_pair( 0.0, 1000.0 );
         }
+        if( InKey == "Graphics.UIAntialiasing" )
+        {
+            return std::make_pair( 0.0, 16.0 );
+        }
         return std::nullopt;
     }
 
@@ -263,7 +267,8 @@ json PlayerSettings::Defaults()
     }
     return {
         { "Version", kVersion },
-        { "Graphics", { { "Quality", "" }, { "RenderScale", 1.0 }, { "DynamicResolution", false }, { "Upscale", "" }, { "VSync", true }, { "MaxFrameRate", 0.0 } } },
+        { "Graphics", { { "Quality", "" }, { "RenderScale", 1.0 }, { "DynamicResolution", false }, { "Upscale", "" }, { "VSync", true }, { "MaxFrameRate", 0.0 },
+            { "UIAntialiasing", 4.0 } } },
         { "Audio", audio },
         { "Language", "" },
         { "Accessibility", { { "TextScale", 1.0 }, { "ReduceMotion", false }, { "HighContrast", false }, { "Subtitles", true }, { "SpeakerNames", true },
@@ -514,6 +519,7 @@ void PlayerSettings::Apply()
     ApplyKey( "Graphics.Quality" );
     ApplyKey( "Graphics.RenderScale" );
     ApplyKey( "Graphics.VSync" );
+    ApplyKey( "Graphics.UIAntialiasing" );
     for( int bus = 0; bus < static_cast<int>( AudioBus::Count ); ++bus )
     {
         ApplyKey( std::string( "Audio." ) + AudioBusName( static_cast<AudioBus>( bus ) ) );
@@ -573,6 +579,10 @@ void PlayerSettings::ApplyKey( const std::string& InKey )
         }
     }
 #if USING( ME_RMLUI )
+    else if( InKey == "Graphics.UIAntialiasing" && m_targets.UI && value->is_number() )
+    {
+        m_targets.UI->SetAntialiasing( static_cast<int>( value->get<double>() ) );
+    }
     else if( InKey == "Language" && m_targets.UI && value->is_string() )
     {
         // A switch reloads every document: only when it changes.

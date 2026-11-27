@@ -166,6 +166,36 @@ namespace
         }
         return bgfx::TextureFormat::D24S8;
     }
+
+
+    // The render-target flag for a sample count (BGFX_TEXTURE_RT when single-sample).
+    uint64_t GetTargetFlag( int InSamples )
+    {
+        switch( InSamples )
+        {
+        case 16: return BGFX_TEXTURE_RT_MSAA_X16;
+        case 8: return BGFX_TEXTURE_RT_MSAA_X8;
+        case 4: return BGFX_TEXTURE_RT_MSAA_X4;
+        case 2: return BGFX_TEXTURE_RT_MSAA_X2;
+        default: return BGFX_TEXTURE_RT;
+        }
+    }
+
+
+    // The largest sample count up to InSamples that both attachments can be created with.
+    int GetSupportedSamples( int InSamples, bgfx::TextureFormat::Enum InStencilFormat )
+    {
+        for( int samples = InSamples; samples > 1; samples /= 2 )
+        {
+            const uint64_t flag = GetTargetFlag( samples );
+            if( bgfx::isTextureValid( 0, false, 1, bgfx::TextureFormat::RGBA8, flag )
+                && bgfx::isTextureValid( 0, false, 1, InStencilFormat, flag | BGFX_TEXTURE_RT_WRITE_ONLY ) )
+            {
+                return samples;
+            }
+        }
+        return 1;
+    }
 }
 #endif
 
@@ -211,6 +241,8 @@ void RmlUiCore::ReleaseRml()
         m_colorTexture = BGFX_INVALID_HANDLE;
         m_targetWidth = 0;
         m_targetHeight = 0;
+        m_targetRequest = -1;
+        m_targetSamples = 0;
     }
     if( --s_rmlUsers == 0 )
     {
@@ -315,7 +347,7 @@ void RmlUiCore::EnsureContext( const Vector2& InSize )
 
 void RmlUiCore::EnsureRenderTarget( uint16_t InWidth, uint16_t InHeight )
 {
-    if( bgfx::isValid( m_frameBuffer ) && m_targetWidth == InWidth && m_targetHeight == InHeight )
+    if( bgfx::isValid( m_frameBuffer ) && m_targetWidth == InWidth && m_targetHeight == InHeight && m_targetRequest == m_antialiasing )
     {
         return;
     }
@@ -323,14 +355,21 @@ void RmlUiCore::EnsureRenderTarget( uint16_t InWidth, uint16_t InHeight )
     {
         bgfx::destroy( m_frameBuffer );
     }
-    const uint64_t colorFlags = BGFX_TEXTURE_RT | BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP;
+    // A multisampled colour attachment resolves into its own single-sample texture, which is what
+    // the composite samples; the stencil attachment has to match its sample count.
+    const bgfx::TextureFormat::Enum stencilFormat = GetStencilFormat();
+    const int samples = GetSupportedSamples( m_antialiasing, stencilFormat );
+    const uint64_t targetFlag = GetTargetFlag( samples );
+    const uint64_t colorFlags = targetFlag | BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP;
     bgfx::TextureHandle attachments[2];
     attachments[0] = bgfx::createTexture2D( InWidth, InHeight, false, 1, bgfx::TextureFormat::RGBA8, colorFlags );
-    attachments[1] = bgfx::createTexture2D( InWidth, InHeight, false, 1, GetStencilFormat(), BGFX_TEXTURE_RT_WRITE_ONLY );
+    attachments[1] = bgfx::createTexture2D( InWidth, InHeight, false, 1, stencilFormat, targetFlag | BGFX_TEXTURE_RT_WRITE_ONLY );
     m_frameBuffer = bgfx::createFrameBuffer( 2, attachments, true );
     m_colorTexture = attachments[0];
     m_targetWidth = InWidth;
     m_targetHeight = InHeight;
+    m_targetRequest = m_antialiasing;
+    m_targetSamples = samples > 1 ? samples : 0;
 }
 
 
@@ -862,6 +901,21 @@ void RmlUiCore::SyncModels()
 
 
 // --- Text scale, language, key injection (UI-4) --------------------------------------------------
+
+void RmlUiCore::SetAntialiasing( int InSamples )
+{
+    // Rounded down to a sample count bgfx has; the target is rebuilt on the next render.
+    int samples = 0;
+    for( int candidate : { 2, 4, 8, 16 } )
+    {
+        if( InSamples >= candidate )
+        {
+            samples = candidate;
+        }
+    }
+    m_antialiasing = samples;
+}
+
 
 void RmlUiCore::SetHighContrast( bool InHighContrast )
 {

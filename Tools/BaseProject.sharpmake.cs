@@ -11,6 +11,7 @@ public abstract class BaseProject : Project
         SourceRootPath = @"Source";
         IsFileNameToLower = false;
         IsTargetFileNameToLower = false;
+        BlobPragmaMessageEnabled = false; // no "#pragma message" per file in unity blobs
         AddTargets(CommonTarget.GetDefaultTargets());
     }
 
@@ -22,6 +23,39 @@ public abstract class BaseProject : Project
         /*     SHARPMAKE DEFAULT IS 0     */
         public const int Blobbing = 10;
         public const int BuildSystem = 30;
+    }
+
+    // Unity ("blob") builds: Sharpmake writes .blob.cpp files that #include batches of this
+    // project's .cpp files and compiles those instead, so heavy headers are parsed once per
+    // batch rather than once per file. Off unless MITCH_UNITY=1 at generation time: it's for
+    // clean builds (CI, fresh clones, release). Measured on Linux, 32 cores, editor_debug
+    // (2026-11-25): a clean Havana build went 109 s -> 85 s wall (2083 s -> 1234 s CPU), but a
+    // one-file edit went 5 s -> 15 s, since the whole blob recompiles. Projects opt in here.
+    protected virtual bool UseUnityBuild => false;
+
+    // Compile these files (paths relative to the source root, '/'-separated) on their own,
+    // outside the unity blobs. For files whose file-local names (anonymous-namespace helpers,
+    // statics) match a neighbour's, or whose includes leak macros (Xlib through SDL_syswm.h).
+    // Renaming the clashing helpers is the way to bring a file back.
+    protected void CompileOutsideUnityBlobs(params string[] files)
+    {
+        foreach (string file in files)
+            SourceFilesBlobExcludeRegex.Add(@"[\\/]" + System.Text.RegularExpressions.Regex.Escape(file).Replace("/", @"[\\/]") + "$");
+    }
+
+    [ConfigurePriority(ConfigurePriorities.Blobbing)]
+    [Configure]
+    public virtual void ConfigureBlobbing(Configuration conf, CommonTarget target)
+    {
+        if (!UseUnityBuild || System.Environment.GetEnvironmentVariable("MITCH_UNITY") != "1")
+            return;
+
+        conf.IsBlobbed = true;
+        conf.IncludeBlobbedSourceFiles = false;
+        conf.BlobPath = Path.Combine("[project.SharpmakeCsPath]", ".tmp/blob/[project.Name]");
+        // ~6 files a blob: enough blobs to keep every core busy, and an edited .cpp only
+        // recompiles a handful of neighbours. Sharpmake's default packs a project into 1-2 blobs.
+        conf.BlobSize = 48 * 1024;
     }
 
     [ConfigurePriority(ConfigurePriorities.All)]

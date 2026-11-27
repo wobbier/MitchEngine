@@ -1,3 +1,4 @@
+#pragma once
 #include "Event.h"
 #include "Path.h"
 #include "Pointers.h"

@@ -270,6 +270,14 @@ namespace Moonlight
         {
             return BGFX_INVALID_HANDLE;
         }
+        // The depth prepass program of a material with shaders of its own: its colour pass's
+        // vertex shader (so both passes rasterize the same depth) with a fragment shader that makes
+        // only its colour pass's discards. Drawn after Use(). Invalid = no prepass, unless the
+        // material draws with the stock Standard program (the renderer has its own for those).
+        virtual bgfx::ProgramHandle GetDepthPrepassProgram( bool InSkinned )
+        {
+            return BGFX_INVALID_HANDLE;
+        }
         // Binds GetShadowProgram's uniforms and textures (the renderer binds none for it).
         virtual void UseShadowCaster()
         {

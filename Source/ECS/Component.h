@@ -37,7 +37,7 @@
 //   ME_REGISTER_COMPONENT_ALIAS( HealthComponent, "Health" )
 #define ME_REGISTER_COMPONENT_ALIAS( TYPE, FORMER_NAME ) \
     namespace details { namespace { \
-        const ComponentAlias ME_ALIAS_CONCAT( s_componentAlias, __LINE__ )( FORMER_NAME, #TYPE ); \
+        const ComponentAlias ME_ALIAS_CONCAT( s_componentAlias, __COUNTER__ )( FORMER_NAME, #TYPE ); \
     }}
 
 class World;

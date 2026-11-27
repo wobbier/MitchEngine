@@ -18,7 +18,24 @@ public class Moonlight : BaseProject
         {
             SourceFiles.Add(Path.Combine(meshoptimizer, file));
         }
+        // Out of the unity blobs: third-party meshoptimizer, and (see CompileOutsideUnityBlobs)
+        // the materials' Mix/FloatBits/ReadFloat hashing and the trees' kPi/ToGlm/SafeNormalize.
+        SourceFilesBlobExcludeRegex.Add(@"meshoptimizer[\\/]src[\\/]");
+        CompileOutsideUnityBlobs(
+            "Graphics/DynamicSky.cpp",
+            "Graphics/TerrainTexturePacking.cpp",
+            "ImGui/ImGuiRenderer.cpp",
+            "Lighting/EnvironmentLighting.cpp",
+            "Materials/ShaderGraphMaterial.cpp",
+            "Materials/StandardMaterial.cpp",
+            "Procedural/Tree/TreeBark.cpp",
+            "Procedural/Tree/TreeLeaves.cpp",
+            "Procedural/Tree/TreeSkeleton.cpp",
+            "Procedural/Tree/TreeTextures.cpp",
+            "RenderPasses/PostProcess.cpp");
     }
+
+    protected override bool UseUnityBuild => true;
 
     public override void ConfigureAll(Project.Configuration conf, CommonTarget target)
     {

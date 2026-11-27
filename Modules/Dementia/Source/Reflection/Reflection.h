@@ -1,4 +1,8 @@
 #pragma once
+// A guard as well as #pragma once: GCC 16 can include this header a second time after a PCH that
+// was built with -MMD and no -MF (the generated Linux makefiles), and the macro survives in the PCH.
+#ifndef ME_DEMENTIA_REFLECTION_H
+#define ME_DEMENTIA_REFLECTION_H
 // Runtime reflection for engine/game types.
 //
 // A reflected type exposes its fields (name, type, metadata, accessor) through a TypeInfo, which
@@ -584,8 +588,11 @@ private:
     }
 
 // Registers the type with the registry during static initialization (so FindType works by name).
+// __COUNTER__, not __LINE__: unity builds put several .cpp files in one translation unit.
 #define ME_REFLECT_REGISTER( Type )                                                                 \
-    static const bool ME_REFLECT_CONCAT( s_meReflectRegistered_, __LINE__ ) = ( Type::StaticType(), true );
+    static const bool ME_REFLECT_CONCAT( s_meReflectRegistered_, __COUNTER__ ) = ( Type::StaticType(), true );
 
 #define ME_REFLECT_ENUM( EnumType, ... )                                                            \
-    static const ::Reflection::EnumRegistrar<EnumType> ME_REFLECT_CONCAT( s_meEnumRegistrar_, __LINE__ )( #EnumType, __VA_ARGS__ );
+    static const ::Reflection::EnumRegistrar<EnumType> ME_REFLECT_CONCAT( s_meEnumRegistrar_, __COUNTER__ )( #EnumType, __VA_ARGS__ );
+
+#endif // ME_DEMENTIA_REFLECTION_H

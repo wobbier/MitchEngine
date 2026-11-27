@@ -12,7 +12,41 @@ public class Havana : BaseProject
         // The Project Hub runs on the Tool app framework (an ImGui window without the engine).
         SourceFiles.Add(@"[project.SharpmakeCsPath]/../Tool/Source/Tool.h");
         SourceFiles.Add(@"[project.SharpmakeCsPath]/../Tool/Source/Tool.cpp");
+
+        // Outside the unity blobs (see CompileOutsideUnityBlobs): the widgets' s_instance, the
+        // automation files' Trim/Split/s_mark/Ground helpers, the inspectors' SpecOf/As.
+        CompileOutsideUnityBlobs(
+            "Editor/EditorAutomation.cpp",
+            "Editor/ImGuiAutomation.cpp",
+            "Editor/Inspectors/CharacterInspector.cpp",
+            "Editor/Inspectors/LightInspector.cpp",
+            "Editor/Inspectors/PhysicsInspector.cpp",
+            "Editor/Inspectors/PostProcessInspector.cpp",
+            "Editor/NetPlayAutomation.cpp",
+            "Editor/RenderTextureAutomation.cpp",
+            "Editor/SplineGizmo.cpp",
+            "Editor/SpriteRectGizmo.cpp",
+            "Widgets/AssetBrowser.cpp",
+            "Widgets/BuildGameWidget.cpp",
+            "Widgets/LogWidget.cpp",
+            "Widgets/NetDebuggerWidget.cpp",
+            "Widgets/PropertiesWidget.cpp",
+            "Widgets/SceneHierarchyWidget.cpp",
+            "Widgets/SequenceWidget.cpp",
+            "Widgets/SettingsWidgets.cpp",
+            "Widgets/ShaderGraph/ShaderGraphAutomation.cpp",
+            "Widgets/ShaderGraph/ShaderGraphWidget.cpp",
+            "Widgets/Terrain/TerrainFoliageAutomation.cpp",
+            "Widgets/Terrain/TerrainLodAutomation.cpp",
+            "Widgets/Terrain/TerrainPagingAutomation.cpp",
+            "Widgets/Terrain/TerrainPaintAutomation.cpp",
+            "Widgets/Terrain/TerrainStreamingAutomation.cpp",
+            "Widgets/Terrain/TerrainWidget.cpp",
+            "Widgets/Tree/TreeWidget.cpp",
+            "Widgets/WidgetGalleryWidget.cpp");
     }
+
+    protected override bool UseUnityBuild => true;
 
     public override void ConfigureAll(Project.Configuration conf, CommonTarget target)
     {

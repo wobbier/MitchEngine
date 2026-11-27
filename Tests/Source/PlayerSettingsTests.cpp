@@ -276,6 +276,17 @@ TEST_CASE( "Player settings: Toggle instead of hold latches Toggle buttons on a 
 }
 
 
+TEST_CASE( "Player settings: UI antialiasing defaults to 4 samples and clamps" )
+{
+    PlayerSettings settings;
+    CHECK( settings.GetValue( "Graphics.UIAntialiasing" ).get<double>() == doctest::Approx( 4.0 ) );
+    CHECK( settings.SetValue( "Graphics.UIAntialiasing", 64 ) );
+    CHECK( settings.GetValue( "Graphics.UIAntialiasing" ).get<double>() == doctest::Approx( 16.0 ) );
+    CHECK( settings.SetValue( "Graphics.UIAntialiasing", 0 ) );
+    CHECK( settings.GetValue( "Graphics.UIAntialiasing" ).get<double>() == doctest::Approx( 0.0 ) );
+}
+
+
 TEST_CASE( "Player settings: VSync and the frame rate cap reach the engine together" )
 {
     PlayerSettings settings;

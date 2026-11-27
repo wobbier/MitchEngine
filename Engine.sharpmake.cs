@@ -136,7 +136,40 @@ public class Engine : BaseProject
         Name = "MitchEngine";
         NatvisFiles.Add("Engine.natvis");
         SourceFilesExtensions.Add("mm");
+
+        // Outside the unity blobs (see CompileOutsideUnityBlobs): Terrain's copies of Hash, the
+        // bindings' Text/CopyOut, the replay/net byte helpers, the physics pair's Box2D/Box3D
+        // look-alike overloads; SDLWindow and PlatformWindowHooks include Xlib.
+        CompileOutsideUnityBlobs(
+            "Components/Animation/Sequence.cpp",
+            "Components/Physics/Rigidbody2D.cpp",
+            "Cores/Physics2DCore.cpp",
+            "Cores/PhysicsCore.cpp",
+            "Engine/KillcamPlayer.cpp",
+            "Engine/PlayerSettings.cpp",
+            "Engine/ReplayViewer.cpp",
+            "Net/NetReplay.cpp",
+            "Net/NetReplayDump.cpp",
+            "Net/NetReplayHeatmap.cpp",
+            "Net/NetReplication.cpp",
+            "Net/NetSnapshot.cpp",
+            "Scripting/Bindings/Systems/Query.bindings.cpp",
+            "Scripting/Bindings/Systems/SaveGame.bindings.cpp",
+            "Scripting/Bindings/Systems/Settings.bindings.cpp",
+            "Scripting/Bindings/Systems/UIModel.bindings.cpp",
+            "Terrain/TerrainFileOperations.cpp",
+            "Terrain/TerrainSerialization.cpp",
+            "Terrain/TerrainStreamArchive.cpp",
+            "Terrain/TerrainStreamCodec.cpp",
+            "Terrain/TerrainSurface.cpp",
+            "Tools/Cook/Cooker.cpp",
+            "Tools/Projects/ProjectLibrary.cpp",
+            "Window/PlatformWindowHooks.cpp",
+            "Window/SDLWindow.cpp",
+            "World/SceneSerializer.cpp");
     }
+
+    protected override bool UseUnityBuild => true;
 
     public override void ConfigureAll(Project.Configuration conf, CommonTarget target)
     {

@@ -3712,20 +3712,23 @@ bgfx::ProgramHandle BGFXRenderer::BindMeshDrawState( const Moonlight::MeshComman
     // fragment shaders that make Standard.frag's discards (StandardCutout.sh), so both passes
     // rasterize the same surface. Everything bound so far stays bound for the colour draw
     // (BGFX_DISCARD_NONE), which shares the instance data too. Any other material draws once, as
-    // without a prepass, and depth-tests against what the prepass wrote.
-    if( InPrepassView != UINT16_MAX && !m_lighting.Wireframe && ( ( state & BGFX_STATE_BLEND_MASK ) == 0 || m_shellDepth )
-        && bgfx::isValid( program ) && program.idx == ( InSkinned ? m_standardSkinnedProgram : m_standardProgram ).GetProgram().idx )
+    // without a prepass, and depth-tests against what the prepass wrote. A material with shaders
+    // of its own takes part when it has a depth program of its own (GetDepthPrepassProgram:
+    // FoliageMaterial, whose leaf cards would otherwise be shaded once for every card behind).
+    if( InPrepassView != UINT16_MAX && !m_lighting.Wireframe && ( ( state & BGFX_STATE_BLEND_MASK ) == 0 || m_shellDepth ) && bgfx::isValid( program ) )
     {
+        const bool standard = program.idx == ( InSkinned ? m_standardSkinnedProgram : m_standardProgram ).GetProgram().idx;
         // A surface that drops no fragments draws with the variant that has no discard.
         const bool drops = material.GetAlphaCutoff() > 0.f || mesh.DitherFade != 0.f || mesh.PortalClipPlane != glm::vec4( 0.f );
-        const bgfx::ProgramHandle depthProgram = m_depthPrepassPrograms[InSkinned ? 1 : 0][drops ? 1 : 0].GetProgram();
+        const bgfx::ProgramHandle depthProgram = standard ? m_depthPrepassPrograms[InSkinned ? 1 : 0][drops ? 1 : 0].GetProgram() : material.GetDepthPrepassProgram( InSkinned );
         if( bgfx::isValid( depthProgram ) )
         {
             // The vertex shader snaps positions by the era settings. The variant that drops
             // fragments reads the material's cutoff, opacity and uv transform, so the material
-            // goes on now (and again below, after the renderer's other bindings, as always).
+            // goes on now (and again below, after the renderer's other bindings, as always). A
+            // material's own program may read its uniforms in either stage, so it always does.
             bgfx::setUniform( u_eraParams, m_lighting.EraParams );
-            if( drops )
+            if( drops || !standard )
             {
                 material.Use();
             }

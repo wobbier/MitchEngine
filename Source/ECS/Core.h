@@ -226,5 +226,5 @@ void Core<T>::OnEditorInspect()
 //   ME_REGISTER_CORE_ALIAS( CombatCore, "DamageCore" )
 #define ME_REGISTER_CORE_ALIAS( TYPE, FORMER_NAME ) \
     namespace details { namespace { \
-        const CoreAlias ME_ALIAS_CONCAT( s_coreAlias, __LINE__ )( FORMER_NAME, #TYPE ); \
+        const CoreAlias ME_ALIAS_CONCAT( s_coreAlias, __COUNTER__ )( FORMER_NAME, #TYPE ); \
     }}

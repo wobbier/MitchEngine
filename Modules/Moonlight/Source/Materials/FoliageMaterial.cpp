@@ -95,6 +95,7 @@ void FoliageMaterial::Init()
     {
         m_shadowShaderRequested = true;
         m_shadowShader = Moonlight::ShaderCommand( "Assets/Shaders/FoliageShadow", Moonlight::ShaderLoad::Async );
+        m_depthShader = Moonlight::ShaderCommand( "Assets/Shaders/Foliage", "Assets/Shaders/FoliageDepth", Moonlight::ShaderLoad::Async );
     }
 }
 
@@ -156,6 +157,12 @@ void FoliageMaterial::SetFoliage( const FoliageSettings& InSettings )
 bgfx::ProgramHandle FoliageMaterial::GetShadowProgram( bool InSkinned )
 {
     return InSkinned ? bgfx::ProgramHandle( BGFX_INVALID_HANDLE ) : m_shadowShader.GetProgram();
+}
+
+
+bgfx::ProgramHandle FoliageMaterial::GetDepthPrepassProgram( bool InSkinned )
+{
+    return InSkinned ? bgfx::ProgramHandle( BGFX_INVALID_HANDLE ) : m_depthShader.GetProgram();
 }
 
 

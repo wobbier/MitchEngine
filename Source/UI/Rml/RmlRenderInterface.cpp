@@ -21,10 +21,11 @@ namespace
 {
     bx::DefaultAllocator s_imageAllocator;
 
-    // Premultiplied alpha over the composited frame.
-    constexpr uint64_t kBaseState = BGFX_STATE_WRITE_RGB | BGFX_STATE_WRITE_A
+    // Premultiplied alpha over the composited frame. BGFX_STATE_MSAA: per-sample coverage when the
+    // target is multisampled (RmlUiCore::SetAntialiasing), nothing otherwise.
+    constexpr uint64_t kBaseState = BGFX_STATE_WRITE_RGB | BGFX_STATE_WRITE_A | BGFX_STATE_MSAA
         | BGFX_STATE_BLEND_FUNC( BGFX_STATE_BLEND_ONE, BGFX_STATE_BLEND_INV_SRC_ALPHA );
-    constexpr uint64_t kMaskState = 0;   // stencil only: no color, no depth
+    constexpr uint64_t kMaskState = BGFX_STATE_MSAA;   // stencil only: no color, no depth
 }
 
 RmlRenderInterface::~RmlRenderInterface()

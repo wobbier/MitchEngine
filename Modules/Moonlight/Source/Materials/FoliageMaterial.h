@@ -46,6 +46,7 @@ public:
         return BGFX_INVALID_HANDLE;
     }
     bgfx::ProgramHandle GetShadowProgram( bool InSkinned ) override;
+    bgfx::ProgramHandle GetDepthPrepassProgram( bool InSkinned ) override;
     void UseShadowCaster() override;
 
     void OnSerialize( json& OutJson ) override;
@@ -65,6 +66,9 @@ private:
     // FoliageShadow.vert + .frag: the same wind on the shadow caster (requested in Init, on the main
     // thread, because render jobs ask for it).
     Moonlight::ShaderCommand m_shadowShader;
+    // Foliage.vert + FoliageDepth.frag: the depth prepass, so a crown's leaf cards are shaded once
+    // per pixel, not once per card behind it (requested in Init, like the shadow caster).
+    Moonlight::ShaderCommand m_depthShader;
     bool m_shadowShaderRequested = false;
 
     inline static bgfx::UniformHandle u_foliage = BGFX_INVALID_HANDLE;

@@ -21,7 +21,7 @@ namespace
 {
     // Version N's document becomes version N + 1's. None yet: version 1 is the first.
     using Migration = void ( * )( json& );
-    constexpr Migration kMigrations[] = { nullptr };
+    constexpr Migration kSaveMigrations[] = { nullptr };
 
 
     std::string PhysicalPath( const std::string& InLogicalPath )
@@ -130,7 +130,7 @@ json SaveGames::Migrate( const json& InSave, std::string* OutNotes )
     }
     for( ; version >= 1 && version < kVersion; ++version )
     {
-        if( Migration migrate = kMigrations[version - 1] )
+        if( Migration migrate = kSaveMigrations[version - 1] )
         {
             migrate( save );
         }

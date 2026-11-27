@@ -110,7 +110,7 @@ The renderer's depth prepass (`Docs/Rendering-Pipeline.md`, Depth prepass) draws
 - Anything that moves `gl_Position` in `Standard.vert` or `StandardSkinned.vert` applies to both passes on its own, as they share the vertex shader binary. Its inputs must be bound before the prepass submit too (`u_eraParams` and `u_bones` are).
 - The fragment shaders declare `Standard.frag`'s inputs in the same order. Their `.var` files are copies of `Standard.var`.
 
-A material that draws with other shaders is left out of the prepass and renders as it always did. To bring one in it needs the same pair: its own vertex shader with a fragment shader that only makes its discards, and the renderer has to pick that program for it (today it only recognises the stock Standard programs).
+A material that draws with other shaders is left out of the prepass and renders as it always did. To bring one in it needs the same pair: its own vertex shader with a fragment shader that only makes its discards, returned from `Material::GetDepthPrepassProgram` (the renderer picks it for any program other than the stock Standard ones). `FoliageMaterial` does this: `FoliageDepth.frag` repeats `Foliage.frag`'s alpha cutout, so a change to one must go into the other, and `FoliageDepth.var` is a copy of `Foliage.var`.
 
 ### FoliageMaterial
 

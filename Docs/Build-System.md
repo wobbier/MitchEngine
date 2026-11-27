@@ -148,6 +148,19 @@ Run `Engine/Tools/DevShell.sh` from a game root for an interactive shell, or `En
 
 See [Development-Environment.md](Development-Environment.md) for the extension API, CLI, SDK installation support, ownership, and maintenance. Linux CI uses the same launchers.
 
+### Unity builds (opt-in)
+
+Generate with `MITCH_UNITY=1` (e.g. `MITCH_UNITY=1 Project/GenerateSolution.sh`) to compile MitchEngine, Moonlight, Havana and the game as Sharpmake "blobs": `.tmp/blob/<Project>/*.blob.cpp` files that each `#include` about 48 KB of `.cpp` files. `BaseProject.ConfigureBlobbing` sets this up, and a project opts in with `UseUnityBuild`. It works with the Linux makefiles as well as Visual Studio and Xcode. Regenerate without the variable to go back to per-file compiles.
+
+It's off by default because it's a clean-build tool. Measured on Linux with 32 cores, `editor_debug`, ccache off (2026-11-25):
+
+- A clean Havana build took 85 s instead of 109 s (1234 s of CPU instead of 2083 s).
+- Rebuilding after a one-file edit took about 15 s instead of 5 s, because the whole blob recompiles.
+
+Day to day, the dev shell's mold and ccache (`nix/mkDevShell.nix`) are what keep rebuilds fast.
+
+Files whose file-local names (anonymous-namespace helpers, statics) match a neighbour's, or whose includes leak macros (Xlib through `SDL_syswm.h`: `Status`, `None`, `Window`), are listed in each project's `CompileOutsideUnityBlobs(...)` and compiled on their own. A unity build can break when a new file collides with one in the same blob. To fix it, rename the helper or add the file to that list. Registration macros use `__COUNTER__`, not `__LINE__`, so two files in one blob can't clash.
+
 ### .NET on Linux
 
 When `Globals.DOTNET_Linux_Dir` (from `DOTNET_LINUX_NATIVE_DIR`) exists at generation time, Sharpmake defines `DEFINE_ME_DOTNET`. `Tools/BaseProject.sharpmake.cs` then links every executable against `libnethost.so` from that directory, with an rpath to it. Sharpmake can't generate C# projects for makefiles, so `Engine.sharpmake.cs` adds the `ScriptCore`/`UserGameScript` dependencies only for Win64. Elsewhere the engine compiles the scripts itself with `dotnet build` (tools builds do it on startup when sources are newer). Generate from inside `Engine/Tools/DevShell.sh`: outside it the variable is unset and scripting silently compiles out.

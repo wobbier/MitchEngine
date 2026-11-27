@@ -89,6 +89,7 @@ The flows are `../Assets/Scenes/Tests/TreeFlows.edscript` and `../Assets/Scenes/
 ## Caveats & Fragility
 
 - **Presets are first drafts.** Crowns are sparse and conifers carry few needles. The defaults need an artist's pass.
+- **The leaf cutout lives in two shaders.** `Foliage.frag` and its depth prepass `FoliageDepth.frag` must discard the same fragments, or crowns show holes or specks (`Docs/Materials-and-Shaders.md`).
 - **Bark dominates the triangle count.** A full oak is over 100k triangles at full detail; the lower levels are what forests should draw.
 - **Up to seven previews** can be open at once (render groups 1–7); further documents open with a blank preview.
 - **The preview shares the scene's environment probe** only with Scene Lighting. Studio lighting uses a colour backdrop, because a second procedural sky would fight the scene camera over the one sky probe.
