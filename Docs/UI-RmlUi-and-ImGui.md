@@ -2,7 +2,7 @@
 
 Two UI systems coexist. **RmlUi** renders the game's HTML/CSS UI (`UIDocument` components shown by `RmlUiCore`) into a texture the renderer composites over the main camera, in the editor's game view as well as in shipped builds. **ImGui** renders editor chrome, debug tools and profiling overlays. Ultralight, the previous HTML UI, was removed in UI-5: its SDK, `UICore`, `BasicUIView`, the JS bridge and the GTK dependency stack are gone (see "Migrating Ultralight pages" below).
 
-> Verified against the UI-5 engine commit, 2026-10-25.
+> Verified against the UI-5 engine commit, 2026-10-25; text warm-up against fae5746c plus that change, 2026-11-30.
 
 ## Overview
 
@@ -21,6 +21,7 @@ Two UI systems coexist. **RmlUi** renders the game's HTML/CSS UI (`UIDocument` c
 | `Source/UI/Rml/RmlRenderInterface.*` | RmlUi on bgfx: compiled geometry, premultiplied alpha, scissor, transforms, stencil clip masks |
 | `Source/UI/Rml/RmlInterfaces.*` | System (time, cursor, string table) and VFS file interfaces |
 | `Source/UI/Rml/RmlInput.*` | Engine key codes to RmlUi key identifiers and characters |
+| `Source/UI/Rml/RmlTextWarmup.h` | Builds the documents' glyph textures at load, not when text first shows (`RmlUiCore::WarmText`) |
 | `Source/UI/Rml/RmlScriptModels.h` | The script view models' store: values, lists for `data-for`, queued data events with their arguments, binding into the context (`RmlUiCore::Model*` forward to it) |
 | `Source/Scripting/Bindings/Systems/UIModel.bindings.cpp` + `Modules/ScriptCore/Source/Core/UI.cs` | `UI.Model(...)`, the C# view-model API |
 | `Modules/Havana/Source/Editor/UIAutomation.cpp` | The `ui-click`, `ui-assert-text`, `ui-assert-focused`, `input-press`, `ui-set-text-scale`, `ui-set-language` edscript commands |
@@ -211,6 +212,27 @@ value named `size` can't be used in `data-style-*` (the strip uses `fontsize`).
 - `<scroll-view>` (`ScrollViewElement`) is a plain element. Each update it writes its scroll offset and its own height, in dp, to the named model's `top` and `height` values when they change. Set both values before the document loads (a value first set later reloads it).
 - The script keeps `rows` as a fixed pool of slots (the view's height in rows plus a few either side), gives the inner box the full run's height (`list_total`, a string such as `"21600dp"`), and gives each slot the `top` of the item it shows, absolutely positioned. Put item k on slot `k mod pool`: scrolling one row then rebinds one slot, and an element keeps its item (hover, focus) while it is in view.
 - The offset the script reads is a frame old, so keep a few rows of overscan.
+
+### Text warm-up
+
+> Added 2026-11-30 against engine commit fae5746c plus this change. Measured on a game's HUD (Profile build, RTX 4090, 5120x1440): the first frame a hidden outlined label showed cost 9.8 ms of main-thread work against a usual 3.3 ms, in every run; warmed, the longest frame of the run was 5.5 ms. The warm-up made 38 textures (16.4 MB) for the HUD's 35 font styles in 34 ms, while the HUD loaded.
+
+RmlUi makes a font's textures the first time something drawn uses them, on the thread that renders the context:
+
+- One set for each font size and `font-effect` (outline, shadow, glow, blur). An effect's set is filtered glyph by glyph (`Rml::ConvolutionFilter::Run`), a few milliseconds for one size.
+- A character outside the ones a size has drawn so far rebuilds every set of that size. Printable ASCII is loaded with every face, so this is the first accent, curly quote or symbol.
+
+So text that only shows later (a score popup, a subtitle, anything under a `data-if`) costs a frame the moment it does. `RmlTextWarmup::Warm( context, characters )` moves that to load:
+
+1. It walks every document of the context, shown or hidden, and for each text node asks the font engine for its font face and effects, as the node itself will (`ElementText::UpdateFontEffects`).
+2. It adds `characters` to each of those faces, then loads every texture of each (asking a generated texture for its size is what makes it).
+
+`RmlUiCore` runs it after the first `Context::Update` that follows any document or overlay load, when the new document's styles are resolved (`SetWarmTextOnLoad( false )` turns that off). `RmlUiCore::WarmText( characters )` runs it on request and adds characters beyond ASCII that will be shown later and aren't in a document yet: a song's lyrics, player names. The core keeps them for documents that load afterwards. It logs the textures it made, their size and the time taken.
+
+- Text in an element that doesn't exist at load (a `data-for` row, markup set from code) is warmed only if a text node with the same font size and effect is already in a document.
+- A window resize or a text scale change gives `vh`- and `dp`-sized text new font sizes: those are made on first draw again.
+- The textures are the ones the text would have made on first draw, made sooner: text that never shows (an error banner in a large size) now holds its texture from load. Each holds every glyph of its size, which is RmlUi's layout, not the warm-up's.
+- `RmlRenderInterface::GetGeneratedTextureCount()` and `GetGeneratedTextureBytes()` count generated textures. `Tests/Source/RmlUiTests.cpp` ("warmed text makes no textures when it first shows") checks a hidden outlined label, with and without a character the warm-up was told about.
 
 ### The Game View's mouse (ME-262)
 

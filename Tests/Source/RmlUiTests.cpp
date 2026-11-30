@@ -6,6 +6,7 @@
 #include "UI/Rml/RmlInterfaces.h"
 #include "UI/Rml/RmlRenderInterface.h"
 #include "UI/Rml/RmlScriptModels.h"
+#include "UI/Rml/RmlTextWarmup.h"
 #include "JSON.h"
 #include <RmlUi/Core.h>
 #include <bgfx/bgfx.h>
@@ -13,6 +14,7 @@
 #include <filesystem>
 #include <fstream>
 #include <limits>
+#include <string>
 
 namespace RmlUiTest
 {
@@ -129,6 +131,54 @@ TEST_CASE( "RmlUi: a document lifecycle leaks no geometry or texture handles (bg
     }
 
     bgfx::shutdown();
+}
+
+
+TEST_CASE( "RmlUi: warmed text makes no textures when it first shows" )
+{
+    RmlUiTest::NoopRml rml;
+    // A popup that is not shown at load, in a size and effect nothing else uses. Each run takes
+    // its own size: the font engine keeps a size's textures for as long as Rml lives.
+    // Returns the textures generated when the popup first shows InText.
+    auto firstShow = [&rml]( int InSize, bool InWarm, const char* InWarmCharacters, const char* InText ) {
+        const std::string source = "<rml><head><style>"
+            "body { font-family: Inter; font-size: 20px; color: #fff; }"
+            "#popup { display: none; font-size: " + std::to_string( InSize ) + "px; font-effect: outline( 2px #000 ); }"
+            "</style></head><body><p>score</p><div id=\"popup\">READY</div></body></rml>";
+        Rml::ElementDocument* document = rml.Context->LoadDocumentFromMemory( source );
+        REQUIRE( document != nullptr );
+        document->Show();
+        rml.Frame();
+        rml.Frame();
+        if( InWarm )
+        {
+            const RmlTextWarmup::Result warmed = RmlTextWarmup::Warm( *rml.Context, InWarmCharacters );
+            // The body's plain text and the popup's outlined size.
+            CHECK( warmed.Styles == 2 );
+            CHECK( warmed.Textures >= 3 );
+        }
+        const int before = rml.render.GetGeneratedTextureCount();
+        Rml::Element* popup = document->GetElementById( "popup" );
+        REQUIRE( popup != nullptr );
+        popup->SetInnerRML( InText );
+        popup->SetProperty( "display", "block" );
+        rml.Frame();
+        rml.Frame();
+        const int generated = rml.render.GetGeneratedTextureCount() - before;
+        document->Close();
+        rml.Context->Update();
+        return generated;
+    };
+
+    // Not warmed: the size's glyphs and their outline are made on the frame the popup shows.
+    CHECK( firstShow( 31, false, "", "PERFECT" ) >= 2 );
+    // Warmed: nothing is left to make.
+    CHECK( firstShow( 33, true, "", "PERFECT" ) == 0 );
+
+    // A character outside ASCII rebuilds the size's textures when it first appears...
+    CHECK( firstShow( 35, true, "", "caf\xC3\xA9" ) >= 2 );
+    // ...unless the warm-up was told it was coming.
+    CHECK( firstShow( 37, true, "\xC3\xA9", "caf\xC3\xA9" ) == 0 );
 }
 
 

@@ -52,6 +52,10 @@ public:
     // Live handle counts, asserted by the leak doctest.
     int GetLiveGeometryCount() const { return m_liveGeometry; }
     int GetLiveTextureCount() const { return m_liveTextures; }
+    // Textures RmlUi has generated since Init (font atlases and effect layers, mostly): what
+    // RmlTextWarmup moves to load time.
+    int GetGeneratedTextureCount() const { return m_generatedTextures; }
+    uint64_t GetGeneratedTextureBytes() const { return m_generatedTextureBytes; }
     // Geometries that have static GPU buffers (the rest draw from transient ones).
     int GetStaticGeometryCount() const { return static_cast<int>( m_staticGeometry ); }
     // Frames a geometry has to last before it gets buffers of its own, and how many get them a frame.
@@ -130,6 +134,8 @@ private:
 
     int m_liveGeometry = 0;
     int m_liveTextures = 0;
+    int m_generatedTextures = 0;
+    uint64_t m_generatedTextureBytes = 0;
     bool m_initialized = false;
 };
 

@@ -22,10 +22,13 @@
 #include "UI/Rml/RmlRenderInterface.h"
 #include "UI/Rml/RmlScriptModels.h"
 #include "UI/Rml/RmlSettings.h"
+#include "UI/Rml/RmlTextWarmup.h"
 #include "Engine/LoadingScreen.h"
 #include "Engine/Localization.h"
 #include <RmlUi/Core.h>
 #include <algorithm>
+#include <chrono>
+#include <cstdio>
 #include <Profiling/FrameStats.h>
 #include <optick.h>
 #include <RmlUi/Debugger.h>
@@ -498,6 +501,7 @@ void RmlUiCore::LoadOverlays()
         }
         const Path path( overlay.Path );
         overlay.Document = path.Exists ? m_context->LoadDocument( path.GetLocalPathString() ) : nullptr;
+        m_warmTextPending = m_warmTextPending || overlay.Document != nullptr;
         if( overlay.Document == nullptr )
         {
             YIKES( "[UI] Failed to load overlay: " + overlay.Path );
@@ -539,6 +543,7 @@ void RmlUiCore::LoadDocument( UIDocument& InDocument )
         return;
     }
     InDocument.m_document = document;
+    m_warmTextPending = true;
     // Sort order stacks documents without touching their stylesheets.
     document->SetProperty( "z-index", std::to_string( InDocument.SortOrder ) );
     RmlSettings::OnDocumentLoaded( *document );
@@ -942,6 +947,44 @@ void RmlUiCore::SetTextScale( float InScale )
 }
 
 
+int RmlUiCore::WarmText( const std::string& InCharacters )
+{
+    // Kept for the documents that load after this call: a page opened later shows the same names.
+    for( size_t i = 0; i < InCharacters.size(); )
+    {
+        // One UTF-8 character: its lead byte says how many bytes follow.
+        const unsigned char lead = static_cast<unsigned char>( InCharacters[i] );
+        const size_t length = lead < 0x80 ? 1 : ( lead >> 5 ) == 0x6 ? 2 : ( lead >> 4 ) == 0xE ? 3 : ( lead >> 3 ) == 0x1E ? 4 : 1;
+        const std::string character = InCharacters.substr( i, length );
+        i += length;
+        // ASCII is in every face already.
+        if( lead >= 0x80 && character.size() == length && m_warmCharacters.find( character ) == std::string::npos )
+        {
+            m_warmCharacters += character;
+        }
+    }
+    if( m_context == nullptr )
+    {
+        return 0;
+    }
+    OPTICK_EVENT( "RmlUi::WarmText", Optick::Category::UI );
+    const int before = s_renderInterface.GetGeneratedTextureCount();
+    const uint64_t bytesBefore = s_renderInterface.GetGeneratedTextureBytes();
+    const auto started = std::chrono::steady_clock::now();
+    const RmlTextWarmup::Result result = RmlTextWarmup::Warm( *m_context, m_warmCharacters );
+    const int generated = s_renderInterface.GetGeneratedTextureCount() - before;
+    if( generated > 0 )
+    {
+        const double milliseconds = std::chrono::duration<double, std::milli>( std::chrono::steady_clock::now() - started ).count();
+        const double megabytes = static_cast<double>( s_renderInterface.GetGeneratedTextureBytes() - bytesBefore ) / ( 1024.0 * 1024.0 );
+        char text[160];
+        std::snprintf( text, sizeof( text ), "UI: warmed text, %d textures (%.1f MB) for %d font styles in %.1f ms", generated, megabytes, result.Styles, milliseconds );
+        INFO( "UI", text );
+    }
+    return result.Styles;
+}
+
+
 void RmlUiCore::SetLanguage( const std::string& InCode )
 {
     m_language = InCode;
@@ -1191,6 +1234,16 @@ void RmlUiCore::Update( const UpdateContext& inUpdateContext )
         OPTICK_EVENT( "Rml::Context::Update", Optick::Category::UI );
         ME_STAT_SCOPE( "UI Context Update" );
         m_context->Update();
+    }
+    if( m_warmTextPending )
+    {
+        // A document loaded since the last update: its styles are resolved now. The frame is
+        // already a loading frame, so this is where the fonts' textures get made.
+        m_warmTextPending = false;
+        if( m_warmTextOnLoad )
+        {
+            WarmText();
+        }
     }
 
     Moonlight::CameraData* cameraData = GetEngine().GetRenderer().GetCameraCache().Get( mainCamera->GetCameraId() );

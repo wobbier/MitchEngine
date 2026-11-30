@@ -146,6 +146,17 @@ public:
     void SetGamepadNavEnabled( bool InEnabled ) { m_gamepadNavEnabled = InEnabled; }
     bool IsGamepadNavEnabled() const { return m_gamepadNavEnabled; }
 
+    // Builds the glyph textures the loaded documents' text will need, shown or hidden, so text
+    // that first shows later (a score popup, a subtitle) doesn't cost a frame when it does: RmlUi
+    // makes them on first draw, a few milliseconds for each font size with a font-effect
+    // (RmlTextWarmup.h). The core does this by itself after any document loads
+    // (SetWarmTextOnLoad). Call it to add characters beyond ASCII that will be shown later and
+    // aren't in a document yet: a song's lyrics, player names. Returns the font size and effect
+    // combinations warmed.
+    int WarmText( const std::string& InCharacters = {} );
+    void SetWarmTextOnLoad( bool InEnabled ) { m_warmTextOnLoad = InEnabled; }
+    bool GetWarmTextOnLoad() const { return m_warmTextOnLoad; }
+
     // Alt+Z, in every build: hides the whole UI (documents and overlays) for screenshots. Hidden
     // documents keep updating but draw nothing and take no input; Alt+Z again or Escape brings
     // them back. Stays set across scene changes.
@@ -180,6 +191,9 @@ private:
     float m_textScale = 1.f;
     bool m_highContrast = false;
     bool m_uiHidden = false;   // Alt+Z
+    bool m_warmTextOnLoad = true;
+    bool m_warmTextPending = false;   // a document loaded: warm after the context's next update
+    std::string m_warmCharacters;     // every WarmText's characters, for documents that load later
     std::string m_language;
     bool m_gamepadNavDown[6] = {};   // dpad, south and east, for press transitions
     bool m_gamepadNavEnabled = true; // SetGamepadNavEnabled

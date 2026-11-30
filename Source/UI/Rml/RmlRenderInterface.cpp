@@ -99,6 +99,8 @@ void RmlRenderInterface::Shutdown()
     m_runtimeImages.clear();
     m_liveGeometry = 0;
     m_liveTextures = 0;
+    m_generatedTextures = 0;
+    m_generatedTextureBytes = 0;
 
     if( bgfx::isValid( m_whiteTexture ) )
     {
@@ -552,6 +554,8 @@ int RmlRenderInterface::GetHeldRuntimeImageCount() const
 Rml::TextureHandle RmlRenderInterface::GenerateTexture( Rml::Span<const Rml::byte> InSource, Rml::Vector2i InDimensions )
 {
     OPTICK_EVENT( "RmlUi::GenerateTexture", Optick::Category::UI );
+    ++m_generatedTextures;
+    m_generatedTextureBytes += InSource.size();
     const bgfx::TextureHandle texture = bgfx::createTexture2D(
         static_cast<uint16_t>( InDimensions.x ), static_cast<uint16_t>( InDimensions.y ), false, 1,
         bgfx::TextureFormat::RGBA8, BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP,
