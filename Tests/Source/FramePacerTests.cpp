@@ -20,6 +20,14 @@ namespace FramePacerTests
         // The main thread's work swings by this much, frame to frame.
         double WorkSwing = 0.0;
         bool VSync = false;
+        // One frame whose work takes HitchWork more (-1: none).
+        int HitchFrame = -1;
+        double HitchWork = 0.0;
+        // Where the backend waits on the GPU. False: before its submit ends (the swap chain has no
+        // image to spare: the steady state of a GPU-bound game). True: after it, in the present
+        // (images to spare, as after the backend sat idle: a second frame can be recorded right
+        // behind the first, and only its present waits). Both happen in one run of a real game.
+        bool WaitsAfterSubmit = false;
     };
 
     struct Outcome
@@ -33,6 +41,9 @@ namespace FramePacerTests
         double Delay = 0.0;
         // The GPU's idle time a frame: what pacing must not add.
         double GpuIdle = 0.0;
+        // After the hitch has passed (ten frames on): the furthest a frame's start came from one
+        // period after the start before it. Frames that start in pairs show here.
+        double StartSkew = 0.0;
     };
 
     Outcome Run( FramePacer::Mode InMode, const Pipeline& InPipeline, int InFrames = 600 )
@@ -48,25 +59,50 @@ namespace FramePacerTests
 
         double now = 0.0;            // the main thread's time
         double backendDone = 0.0;    // when the backend finished submitting the frame before
+        double backendFree = 0.0;    // when the backend can start recording the next frame
         double gpuDone = 0.0;        // when the GPU finished the frame before
         double lastBlocked = 0.0;
+        double lastStart = 0.0;
         double delay = 0.0;
         Outcome sums;
         int counted = 0;
         for( int frame = 0; frame < InFrames; ++frame )
         {
             // A fixed pattern, so a run is the same every time.
-            const double work = InPipeline.Work + InPipeline.WorkSwing * ( ( frame * 7 ) % 5 - 2 ) / 2.0;
+            const double work = InPipeline.Work + InPipeline.WorkSwing * ( ( frame * 7 ) % 5 - 2 ) / 2.0 + ( frame == InPipeline.HitchFrame ? InPipeline.HitchWork : 0.0 );
             const double start = now + delay;
+            if( InPipeline.HitchFrame >= 0 && frame >= InPipeline.HitchFrame + 10 && frame < InPipeline.HitchFrame + 110 )
+            {
+                sums.StartSkew = std::max( sums.StartSkew, std::abs( ( start - lastStart ) - ( InPipeline.Gpu + ( InPipeline.WaitsAfterSubmit ? 0.0 : InPipeline.Tail ) ) ) );
+            }
+            lastStart = start;
             const double handOff = start + work;
             // bgfx::frame() returns once the backend finished the frame before.
             const double returned = std::max( handOff, backendDone );
-            // The backend records the frame, then waits for the GPU to finish the frame before.
-            const double atSwapChain = returned + InPipeline.Backend;
-            const double blocked = std::max( 0.0, gpuDone - atSwapChain );
-            const double submitted = std::max( atSwapChain, gpuDone ) + InPipeline.Tail;
-            const double idle = std::max( 0.0, submitted - gpuDone );
-            const double done = submitted + InPipeline.Gpu;
+            double blocked = 0.0;
+            double submitted = 0.0;
+            double idle = 0.0;
+            double done = 0.0;
+            if( !InPipeline.WaitsAfterSubmit )
+            {
+                // The backend records the frame, then waits for the GPU to finish the frame before.
+                const double atSwapChain = returned + InPipeline.Backend;
+                blocked = std::max( 0.0, gpuDone - atSwapChain );
+                submitted = std::max( atSwapChain, gpuDone ) + InPipeline.Tail;
+                idle = std::max( 0.0, submitted - gpuDone );
+                done = submitted + InPipeline.Gpu;
+                backendFree = submitted;
+            }
+            else
+            {
+                // The backend records the frame as soon as it is done presenting the one before,
+                // reports its submit, and then its present waits for the GPU.
+                submitted = std::max( returned, backendFree ) + InPipeline.Backend + InPipeline.Tail;
+                blocked = std::max( 0.0, gpuDone - submitted );
+                backendFree = std::max( submitted, gpuDone );
+                idle = std::max( 0.0, backendFree - gpuDone );
+                done = backendFree + InPipeline.Gpu;
+            }
 
             // What the statistics say when this bgfx::frame() returns: the frame before.
             FramePacer::Input input;
@@ -149,6 +185,39 @@ TEST_CASE( "Frame pacer: uneven frames keep a margin instead of starving the GPU
     // A frame that runs long may arrive a little late: no more than a percent of frame rate.
     CHECK( full.Period < off.Period * 1.01 );
     CHECK( full.Latency < off.Latency - 8.0 );
+}
+
+
+TEST_CASE( "Frame pacer: a hitch is over in a few frames, not a second of frames starting in pairs" )
+{
+    using namespace FramePacerTests;
+    // One frame runs long. It reaches a backend that sat idle, so it is submitted at once, not a
+    // period after the submit before. A plan that still counts from that old submit starts the
+    // next frame at once too, right behind it, then the one after has to wait out both, and so on:
+    // the GPU never idles, so the frame rate hides it; the game's time steps don't (seen in a
+    // game: 0.85 s of frames alternating 3 and 17 ms after one 10 ms hitch).
+    for( const bool waitsAfterSubmit : { false, true } )
+    {
+        for( const double hitch : { 4.0, 7.0, 12.0, 25.0 } )
+        {
+            for( const FramePacer::Mode mode : { FramePacer::Mode::HandOff, FramePacer::Mode::Full } )
+            {
+                Pipeline pipeline;
+                pipeline.Work = 3.2;
+                pipeline.HitchFrame = 300;
+                pipeline.HitchWork = hitch;
+                pipeline.WaitsAfterSubmit = waitsAfterSubmit;
+                const Outcome paced = Run( mode, pipeline );
+                CAPTURE( waitsAfterSubmit );
+                CAPTURE( hitch );
+                CAPTURE( static_cast<int>( mode ) );
+                // Ten frames on, starts are a period apart again, give or take the lead still
+                // settling. Frames in pairs are most of a period out (the plan that counted from
+                // the old submit: six periods, where the backend waits after its submit).
+                CHECK( paced.StartSkew < 0.3 * pipeline.Gpu );
+            }
+        }
+    }
 }
 
 

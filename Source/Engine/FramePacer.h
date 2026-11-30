@@ -20,6 +20,9 @@
 //
 //     last submit + periods until this frame's turn + lead - this frame's own work - margin
 //
+// (a frame handed to a backend that sat waiting for it is submitted the backend's CPU time later
+// instead, whatever the last submit was: Update's "turn").
+//
 // HandOff leads by nothing: the frame arrives as the backend finishes the frame before (what a
 // single-threaded renderer does by construction). Full adds the time the backend would otherwise
 // sit blocked on the GPU: the GPU's time for a frame less the backend's own CPU time. A small
@@ -175,6 +178,11 @@ public:
             margin = std::max( margin, kVSyncMargin );
         }
 
+        if( InInput.BackendCpu >= 0.0 )
+        {
+            m_backendCpu = m_backendCpu <= 0.0 ? InInput.BackendCpu : m_backendCpu + ( InInput.BackendCpu - m_backendCpu ) * 0.2;
+        }
+
         // Full: lead by the time the backend would otherwise wait on the GPU.
         double lead = 0.0;
         const bool full = m_mode == Mode::Full && InInput.BackendCpu >= 0.0 && InInput.BackendBlocked >= 0.0;
@@ -184,7 +192,6 @@ public:
             {
                 m_gpu = m_gpu <= 0.0 ? InInput.Gpu : m_gpu + ( InInput.Gpu - m_gpu ) * 0.2;
             }
-            m_backendCpu = m_backendCpu <= 0.0 ? InInput.BackendCpu : m_backendCpu + ( InInput.BackendCpu - m_backendCpu ) * 0.2;
             // What prediction leaves over shows as the backend's measured wait: more than the
             // margin, it arrived early (lead more); none, it arrived late (lead less, and faster:
             // late costs frame rate, early only latency).
@@ -215,10 +222,19 @@ public:
         const double engage = std::max( kMinGain, kMinGainOfPeriod * m_period );
         m_engaged = gain >= ( m_engaged ? engage * 0.5 : engage );
 
-        // Threaded, the newest submit known is the frame before the one just handed over: the
-        // backend finishes that one a period later, and the next frame's turn comes then.
-        const double untilTurn = InInput.Threaded ? m_period : 0.0;
-        m_target = submit + ToDuration( untilTurn + lead - m_work - margin );
+        // When the backend finishes the frame just handed over: the next frame's turn comes then.
+        // Single-threaded it just did. Threaded, the newest submit known is the frame before:
+        // a backend kept busy finishes this one a period after that, and one that sat waiting for
+        // it (this frame ran long, or this thread is the limit) its own CPU time from now. Without
+        // the second case a frame after a hitch is planned from a submit that is long gone: it
+        // starts at once, right behind the late frame, the one after it has to wait out both, and
+        // frames go on starting in pairs.
+        Clock::time_point turn = submit;
+        if( InInput.Threaded )
+        {
+            turn = std::max( submit + ToDuration( m_period ), now + ToDuration( std::max( 0.0, m_backendCpu ) ) );
+        }
+        m_target = turn + ToDuration( lead - m_work - margin );
         m_hasTarget = true;
     }
 
