@@ -14,7 +14,7 @@ Ratings: **Solid** (rely on it) · **Usable** (works, know the sharp edges) · *
 | Platform/Window/Input/Config | **Solid** | SDL2 everywhere, boring in the good way; project settings carry the product identity (name/org/version/icon), the startup scene game builds boot, and the SHIP-2 build lists, all on a Project tab with a round-trip test; DPI + crash-safe config are the gaps | [Platform-Window-Input-Config.md](Platform-Window-Input-Config.md) |
 | ECS core | **Solid** | Generational ids, paged pools, deferred structural changes, lifecycle hooks, O(1) membership, world singletons (per-world sampled input and main camera, kept through scene loads and the editor's Stop, ME-297), unit tested | [ECS.md](ECS.md) |
 | Frame loop & timing | **Usable** | Fixed timestep + pause/step/time scale/frame cap, deterministic `--frame-time`, full GPU teardown on exit; game code picks a stage (fixed / update / late update after animation), core dependencies, script `[ExecutionOrder]`; the engine's own stage order is fixed by design | [Architecture.md](Architecture.md) |
-| Jobs | **Solid** | Work stealing, helping waits, allocation-free ParallelFor, stress tested; per-worker busy ms, job counts and main-thread wait per frame in `FrameStats` and profile JSON, and a "what's threaded" map of every job site (ME-320); one background lane (2..4 low-priority named threads, futures, Low/Normal priority, cooperative ParallelFor whose helpers yield to Normal work, in-order SerialQueue) for IO and long builds, reported next to the workers (ME-319) | [Jobs-and-Events.md](Jobs-and-Events.md) |
+| Jobs | **Solid** | Work stealing, helping waits, allocation-free ParallelFor that claims batches from one shared counter, a worker per physical core that sleeps when idle, stress tested; per-worker busy ms, job counts and main-thread wait per frame in `FrameStats` and profile JSON, and a "what's threaded" map of every job site (ME-320); one background lane (2..4 low-priority named threads, futures, Low/Normal priority, cooperative ParallelFor whose helpers yield to Normal work, in-order SerialQueue) for IO and long builds, reported next to the workers (ME-319) | [Jobs-and-Events.md](Jobs-and-Events.md) |
 | Events | **Solid** | Typed `Listen<T>` handlers (no id switches or casts), thread-safe queue, auto-deregistering receivers, safe re-entrant dispatch (handlers may destroy their own receiver), unit tested; no per-type unsubscribe | [Jobs-and-Events.md](Jobs-and-Events.md) |
 | Rendering pipeline | **Solid** | Precomputed submit (only the material bind is virtual) + auto-instancing, AABB culling, generated mesh LODs picked by screen size, a view allocator, linear HDR with a full post stack (temporal AA with variance clipping), soft particles (optionally GPU-simulated by a compute shader, Alpha ones sorted per camera on the GPU; dispatched on Vulkan (lavapipe and an RTX 4090) and Mesa OpenGL 4.3 only), lit projected decals; unverified on non-Vulkan backends and unmeasured on GPUs at 57k-mesh scale with shadows | [Rendering-Pipeline.md](Rendering-Pipeline.md) |
 | Lighting & shadows | **Usable** | PBR + clustered point/spot lights, stable CSM sun shadows, spot and point-light shadows (cube faces in one atlas), IBL probes, lit smoke, height fog with volumetric light shafts (sun, point and spot lights), manual directional lights alongside the procedural sky, display-referred grading LUTs (.cube and strips, with stock grades), depth-edge toon outlines and per-object hull outlines; one shadowed sun, fixed shadow budgets, screen-space (not froxel) volumetrics | [Rendering-Pipeline.md](Rendering-Pipeline.md) |
@@ -134,6 +134,35 @@ quadrantChart
     "Ultralight removal": [0.9, 0.75]
 ```
 
+### F. Frame time and latency (assessed 2026-11-30, at c6e71768)
+
+The question was whether the engine's architecture is wrong for the load now on it, or whether specific things are. Measured on Drumsmith (Profile build, RTX 4090, Ryzen 9950X3D, 5120x1440), it is the second. The facts are in `Rendering-Pipeline.md` (Threads, frame latency and pacing; Retained mesh commands), `Jobs-and-Events.md` and `ECS.md`; this is the reading of them.
+
+**What the measurements say**
+
+- At that resolution every gameplay scene is GPU-bound (94 to 97% utilisation); the main thread's own work is 2 to 4 ms of a 6 to 10 ms frame. More CPU threading does not raise that frame rate. It does where the CPU is the limit (a smaller window, a slower CPU): the render thread took the forest scene from 4.6 to 3.3 ms there.
+- What made the game *feel* slow was latency, not frame rate: bgfx kept three frames queued on the GPU, so 31 ms passed between a frame reading input and the GPU finishing it at 10 ms a frame. A queue of two with frame pacing is 16 ms at the same frame rate. For a rhythm game that is worth more than any of the frame-time work.
+- The ECS storage is not the problem. Pools are contiguous and the hot paths aren't multi-component joins; archetypes would move none of the costs found.
+- The costs found were of two kinds, both local: **polling things at rest** (every model's node poses three times a frame, every transform whenever one was dirty, every mesh command rebuilt when its entity only moved, frames queued for a GPU that wasn't ready) and **strings on hot paths** (JSON map lookups per mesh part per frame, `std::function` and string scope names). Each fix was a flag, a list or a cached value, not a redesign.
+- One tool was costing a third of the frame: RenderDoc's hook, loaded by default.
+
+**What I would still change, in order**
+
+| Item | Impact | Effort | Notes |
+|------|--------|--------|-------|
+| Direct3D runs the slow fog path | **H** | S-M | `PostProcess::RenderFog` turns per-light scatter off on Direct3D 11/12 (an unexplained Inf/NaN), so Windows players march every cluster light at every step: the docs measured that path at about 24 ms in the venue. Find the NaN (a guarded divide or an `atan` of 0/0 in `fogLightBeam` is where I'd look) before shipping on Windows |
+| Verify the render thread, frame latency 2 and the EQUAL cutout test on Win64 | **H** | S | Built and measured on Linux/Vulkan only. D3D and Metal need the same stills comparison; macOS stays single-threaded by design |
+| Scenery that moves as a group | **H** | M-L | A treadmill world (Drumsmith's highway: 6,400 trees scroll past the stage) dirties every transform, mesh command, shadow caster and GPU cull record every frame. The moved-only path made each cheap, but the right shape is a group transform applied on the GPU (one matrix per group in the instance data or a uniform), so children at rest relative to their parent cost nothing. Or the game moves the stage and camera instead of the world |
+| Fog: per-tile light lists | M | M | After the step and sample changes the per-light setup (two to three texel fetches and a ray test per light per pixel) is about a third of Fog Scatter. A screen-tile list of the lights whose bounds cover it would cut most of that |
+| Half-resolution linear depth for SSAO, fog resolve and blur | M | M | Each of those taps the full-resolution D32F depth and runs a matrix multiply; one R32F half-res target read by all of them is the usual fix (about 0.2 to 0.3 ms a scene) |
+| Far sun cascades every other frame, small-caster rejection | M | M | Cascades are 0.8 to 1.2 ms a scene and all four render every frame |
+| Parallel submission | M | M | `Renderer::Render` (the submit) is now the largest main-thread scope: 1.8 ms in the forest. bgfx encoders per camera and per cascade would split it (FND-13). Frame- and view-constant uniforms are also re-sent per draw: `setViewUniform` first |
+| A latency mode on Linux for NVIDIA | L | S | bgfx enables Reflex on Windows only; the pacer covers the same ground from outside the driver. Revisit if bgfx upstream enables `VK_NV_low_latency2` on Linux |
+| Build flags | M | S | The Profile and Retail configs build `-O3 -fPIC` without LTO or `-march`: small accessors defined in `.cpp` files (`World::GetRecord`, `Transform::IsDirty`) are real calls. `-flto -fno-semantic-interposition`, and inline the record lookup |
+| `MeshCommand` layout | L-M | M-L | 240 bytes in a `std::deque`, read across four cache lines by the camera loops. Parallel arrays by id would help the CPU-bound case; not worth it before parallel submission |
+
+**What I would not do**: an archetype ECS, a frame task graph, or a second render-prep thread. None of the measured time is where those would look.
+
 ## 5. Top 10 Priorities
 
 1. ~~Snapshot-on-Play~~ — done in Wave 2 (in-memory snapshot; selection and undo survive Stop). → `Editor-Havana.md`
@@ -148,5 +177,7 @@ quadrantChart
 10. ~~Shadow mapping~~ — done in Wave 3 (cascaded sun + spot shadows). Next rendering priority: validate on real GPUs and non-Vulkan backends. → `Rendering-Pipeline.md`
 
 ## 6. Reassessment Triggers
+
+Theme F: re-measure when the render thread has run on Win64 or macOS, when a project targets a resolution or GPU where the CPU is the limit, or when a scene's main-thread time passes its GPU time.
 
 Re-score the affected rows when any of these land: shadows/multi-light ship (lighting row) · scripting ships inside a released game build (scripting row) · a macOS build is verified again (platform matrix) · fixed timestep lands (frame loop + physics rows) · scene versioning lands (serialization row). Also re-stamp any subsystem doc whose behavior these changes touch — the freshness contract in [README.md](README.md) applies to this doc too.
