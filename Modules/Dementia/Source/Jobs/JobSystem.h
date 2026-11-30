@@ -5,6 +5,7 @@
 #include <deque>
 #include <memory>
 #include <mutex>
+#include <semaphore>
 #include <string>
 #include <thread>
 #include <type_traits>
@@ -55,24 +56,38 @@ namespace Jobs
         uint64_t WaitNanoseconds = 0;
     };
 
+    // Cores, not hardware threads: two threads of one core share its caches and most of its speed.
+    // Falls back to the hardware thread count where the platform won't say.
+    uint32_t GetPhysicalCoreCount();
+
     // Work-stealing job system: one queue per thread (callers that aren't workers share queue 0),
     // workers pop their own queue newest-first and steal oldest-first from the others, and sleep
     // when there is nothing to do.
+    //
+    // ParallelFor doesn't queue its batches: it queues a few helpers that, with the caller, claim
+    // batches from one shared counter. A loop of a hundred batches is then a handful of queue
+    // operations, and a helper that arrives after the work is gone costs nothing.
     class JobSystem
         : public ISystem
     {
     public:
         ME_SYSTEM_ID( JobSystem );
 
-        // Process-wide instance, started on first use with (hardware threads - 1) workers.
+        // Process-wide instance, started on first use with (physical cores - 1) workers: the calling
+        // thread is the last core's. The second hardware thread of each core is left to the threads
+        // that aren't the frame's (the render thread, audio, the driver, loaders), and to the main
+        // thread's own core, which a spinning sibling would slow.
         static JobSystem& Get();
+        // The worker count Get() starts with instead (0: the default above). Call before first use
+        // (--job-workers).
+        static void SetDefaultWorkerCount( uint32_t InWorkerCount );
 
         JobSystem() = default;
         ~JobSystem();
         JobSystem( const JobSystem& ) = delete;
         JobSystem& operator=( const JobSystem& ) = delete;
 
-        // workerCount 0 = hardware threads - 1 (at least 1).
+        // workerCount 0 = the default worker count (see Get).
         void Init( uint32_t workerCount = 0 );
         void Shutdown();
 
@@ -124,13 +139,34 @@ namespace Jobs
             uint32_t End = 0;
             Counter* Owner = nullptr;
             const char* Name = "Job";
+            // A ParallelFor helper: it counts each batch it claims as a job itself (RunRange).
+            bool Range = false;
         };
 
         struct alignas( 64 ) Queue
         {
             std::mutex Lock;
             std::deque<Job> Jobs;
+            // Jobs in the queue, readable without the lock: a thief skips an empty queue instead
+            // of taking (and bouncing) its mutex.
+            std::atomic<uint32_t> Count{ 0 };
         };
+
+        // One ParallelFor: the batches not yet claimed, shared by the caller and its helpers.
+        struct RangeTask
+        {
+            JobSystem* System = nullptr;
+            void* Callable = nullptr;
+            RangeFunction Invoke = nullptr;
+            uint32_t Count = 0;
+            uint32_t BatchSize = 0;
+            uint32_t BatchCount = 0;
+            // The caller runs batch 0 itself.
+            alignas( 64 ) std::atomic<uint32_t> Next{ 1 };
+        };
+
+        // Claims and runs batches of a RangeTask (the context) until none are left.
+        static void RunRange( void* InTask, uint32_t, uint32_t );
 
         // One per lane (thread index), written with relaxed atomics: a worker writes only its own.
         struct alignas( 64 ) LaneCounters
@@ -157,6 +193,7 @@ namespace Jobs
         };
 
         void Push( const Job* jobs, size_t count );
+        void WakeWorkers( uint32_t InCount );
         bool TryRunOne( uint32_t threadIndex );
         bool TryPop( uint32_t threadIndex, Job& outJob );
         void Execute( Job& job );
@@ -169,13 +206,17 @@ namespace Jobs
         std::unique_ptr<LaneCounters[]> m_lanes;
         std::vector<std::string> m_laneNames;
         std::atomic<uint64_t> m_waitNanoseconds{ 0 };
-        std::atomic<int32_t> m_queuedJobs{ 0 };
         std::atomic<bool> m_running{ false };
         std::atomic<bool> m_started{ false };
         std::mutex m_startMutex;
+        // Read by every idle worker on every spin and written by every push and pop: on a line of
+        // its own, so those writes don't invalidate the members around it.
+        alignas( 64 ) std::atomic<int32_t> m_queuedJobs{ 0 };
 
-        std::mutex m_sleepMutex;
-        std::condition_variable m_sleepCondition;
+        // Sleeping workers wait on this: a push releases one count per job, which wakes that many
+        // of them in one system call, each on its own (a condition variable would hand them one
+        // mutex to queue on first).
+        alignas( 64 ) std::counting_semaphore<> m_wake{ 0 };
         std::atomic<int32_t> m_sleepingWorkers{ 0 };
     };
 
@@ -219,26 +260,32 @@ namespace Jobs
         }
 
         using Callable = std::remove_reference_t<Fn>;
-        Callable* callable = &fn;
-        auto invoke = []( void* context, uint32_t begin, uint32_t end ) { ( *static_cast<Callable*>( context ) )( begin, end ); };
+        RangeTask task;
+        task.System = this;
+        task.Callable = const_cast<void*>( static_cast<const void*>( &fn ) );
+        task.Invoke = []( void* context, uint32_t begin, uint32_t end ) { ( *static_cast<Callable*>( context ) )( begin, end ); };
+        task.Count = count;
+        task.BatchSize = batchSize;
+        task.BatchCount = batchCount;
 
+        // One helper per batch beyond the caller's own, and no more than there are workers: each
+        // claims batches until none are left, so a late one finds nothing and returns.
+        const uint32_t helpers = batchCount - 1 < GetWorkerCount() ? batchCount - 1 : GetWorkerCount();
         Counter counter;
-        counter.Pending.store( static_cast<int32_t>( batchCount - 1 ), std::memory_order_relaxed );
+        counter.Pending.store( static_cast<int32_t>( helpers ), std::memory_order_relaxed );
 
-        // Queue every batch but the first, which this thread runs right away.
         constexpr uint32_t kChunk = 64;
         Job jobs[kChunk];
         uint32_t queued = 0;
-        for( uint32_t batch = 1; batch < batchCount; ++batch )
+        for( uint32_t helper = 0; helper < helpers; ++helper )
         {
             Job& job = jobs[queued++];
             job = Job();
-            job.Function = invoke;
-            job.Context = const_cast<void*>( static_cast<const void*>( callable ) );
-            job.Begin = batch * batchSize;
-            job.End = ( batch + 1 ) * batchSize < count ? ( batch + 1 ) * batchSize : count;
+            job.Function = &JobSystem::RunRange;
+            job.Context = &task;
             job.Owner = &counter;
             job.Name = InName;
+            job.Range = true;
             if( queued == kChunk )
             {
                 Push( jobs, queued );
@@ -250,10 +297,13 @@ namespace Jobs
             Push( jobs, queued );
         }
 
+        // The first batch here, right away; then whatever the helpers haven't claimed.
         {
             JobTimer timer( *this );
             fn( 0u, batchSize < count ? batchSize : count );
         }
+        RunRange( &task, 0u, 0u );
+        // Every helper has to have come and gone before the task (on this stack) does.
         Wait( counter );
     }
 }

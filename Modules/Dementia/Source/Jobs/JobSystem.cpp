@@ -1,8 +1,23 @@
 #include "JobSystem.h"
+#include "Dementia.h"
 #include "optick.h"
 #include "Profiling/ThreadName.h"
+#include <algorithm>
 #include <chrono>
+#include <fstream>
+#include <set>
 #include <string>
+#include <utility>
+
+#if USING( ME_PLATFORM_WINDOWS )
+#include <Windows.h>
+#include <intrin.h>
+#elif USING( ME_PLATFORM_MACOS )
+#include <sys/sysctl.h>
+#endif
+#if defined( __x86_64__ ) || defined( __i386__ )
+#include <immintrin.h>
+#endif
 
 namespace Jobs
 {
@@ -19,6 +34,100 @@ namespace Jobs
         {
             return std::chrono::duration_cast<std::chrono::nanoseconds>( std::chrono::steady_clock::now().time_since_epoch() ).count();
         }
+
+        // Set before first use (--job-workers); 0 = physical cores - 1.
+        std::atomic<uint32_t> s_defaultWorkerCount{ 0 };
+
+        // How long a worker with nothing to do, and a thread waiting on a counter, keep looking
+        // before they give the core up: long enough to catch the next loop of a busy stretch of the
+        // frame, short enough that idle workers aren't a load of their own.
+        constexpr std::chrono::microseconds kWorkerSpin( 20 );
+        constexpr std::chrono::microseconds kWaitSpin( 200 );
+        // Clock reads are the expensive part of a spin: one every this many looks.
+        constexpr uint32_t kSpinsPerClockRead = 64;
+
+        // Tells the core this is a spin loop: saves power and gives the core's other thread room.
+        inline void CpuRelax()
+        {
+#if USING( ME_PLATFORM_WINDOWS ) && ( defined( _M_X64 ) || defined( _M_IX86 ) )
+            _mm_pause();
+#elif defined( __x86_64__ ) || defined( __i386__ )
+            _mm_pause();
+#elif defined( __aarch64__ ) || defined( _M_ARM64 )
+#if USING( ME_PLATFORM_WINDOWS )
+            __yield();
+#else
+            __asm__ __volatile__( "yield" );
+#endif
+#else
+            std::this_thread::yield();
+#endif
+        }
+    }
+
+
+    uint32_t GetPhysicalCoreCount()
+    {
+        const uint32_t hardware = std::max( 1u, std::thread::hardware_concurrency() );
+#if USING( ME_PLATFORM_LINUX )
+        // One (package, core) pair per core, whichever of its threads reports it.
+        std::set<std::pair<int, int>> cores;
+        for( uint32_t cpu = 0; cpu < hardware * 4 && cpu < 4096; ++cpu )
+        {
+            const std::string base = "/sys/devices/system/cpu/cpu" + std::to_string( cpu ) + "/topology/";
+            std::ifstream coreFile( base + "core_id" );
+            std::ifstream packageFile( base + "physical_package_id" );
+            int core = -1;
+            int package = 0;
+            if( !( coreFile >> core ) )
+            {
+                continue;
+            }
+            packageFile >> package;
+            cores.insert( { package, core } );
+        }
+        return cores.empty() ? hardware : std::min( hardware, static_cast<uint32_t>( cores.size() ) );
+#elif USING( ME_PLATFORM_WINDOWS )
+        DWORD length = 0;
+        GetLogicalProcessorInformationEx( RelationProcessorCore, nullptr, &length );
+        if( length == 0 )
+        {
+            return hardware;
+        }
+        std::string buffer( length, '\0' );
+        if( !GetLogicalProcessorInformationEx( RelationProcessorCore, reinterpret_cast<PSYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX>( buffer.data() ), &length ) )
+        {
+            return hardware;
+        }
+        uint32_t cores = 0;
+        for( DWORD offset = 0; offset < length; )
+        {
+            const auto* info = reinterpret_cast<const SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX*>( buffer.data() + offset );
+            if( info->Size == 0 )
+            {
+                break;
+            }
+            cores += info->Relationship == RelationProcessorCore ? 1u : 0u;
+            offset += info->Size;
+        }
+        return cores == 0 ? hardware : std::min( hardware, cores );
+#elif USING( ME_PLATFORM_MACOS )
+        int cores = 0;
+        size_t size = sizeof( cores );
+        if( sysctlbyname( "hw.physicalcpu", &cores, &size, nullptr, 0 ) != 0 || cores <= 0 )
+        {
+            return hardware;
+        }
+        return std::min( hardware, static_cast<uint32_t>( cores ) );
+#else
+        return hardware;
+#endif
+    }
+
+
+    void JobSystem::SetDefaultWorkerCount( uint32_t InWorkerCount )
+    {
+        s_defaultWorkerCount.store( InWorkerCount, std::memory_order_relaxed );
     }
 
 
@@ -99,8 +208,13 @@ namespace Jobs
 
         if( workerCount == 0 )
         {
-            const uint32_t hardware = std::thread::hardware_concurrency();
-            workerCount = hardware > 1 ? hardware - 1 : 1;
+            workerCount = s_defaultWorkerCount.load( std::memory_order_relaxed );
+        }
+        if( workerCount == 0 )
+        {
+            // A worker per core but the calling thread's (at least one).
+            const uint32_t cores = GetPhysicalCoreCount();
+            workerCount = cores > 1 ? cores - 1 : 1;
         }
 
         m_queueCount = workerCount + 1;
@@ -133,11 +247,8 @@ namespace Jobs
             return;
         }
 
-        {
-            std::lock_guard<std::mutex> sleepLock( m_sleepMutex );
-            m_running.store( false, std::memory_order_release );
-        }
-        m_sleepCondition.notify_all();
+        m_running.store( false, std::memory_order_seq_cst );
+        m_wake.release( static_cast<std::ptrdiff_t>( m_workers.size() ) );
         for( std::thread& worker : m_workers )
         {
             if( worker.joinable() )
@@ -162,6 +273,7 @@ namespace Jobs
                 }
             }
             m_queues[i].Jobs.clear();
+            m_queues[i].Count.store( 0, std::memory_order_relaxed );
         }
         m_queuedJobs.store( 0 );
         m_started.store( false, std::memory_order_release );
@@ -201,20 +313,31 @@ namespace Jobs
         {
             std::lock_guard<std::mutex> lock( queue.Lock );
             queue.Jobs.insert( queue.Jobs.end(), jobs, jobs + count );
+            queue.Count.store( static_cast<uint32_t>( queue.Jobs.size() ), std::memory_order_release );
         }
-        m_queuedJobs.fetch_add( static_cast<int32_t>( count ), std::memory_order_release );
+        // Sequentially consistent with the sleeping count below and with a worker's own pair (it
+        // counts itself asleep, then reads this): one of the two always sees the other.
+        m_queuedJobs.fetch_add( static_cast<int32_t>( count ), std::memory_order_seq_cst );
+        // Waking a sleeping thread costs the waker a few microseconds each, so the pusher wakes
+        // one worker and gets on with its own batches; each worker that wakes to find more queued
+        // wakes two more (WorkerMain). A big loop is at full strength in four rounds, and a small
+        // one is over before the second.
+        WakeWorkers( 1 );
+    }
 
-        if( m_sleepingWorkers.load( std::memory_order_acquire ) > 0 )
+
+    void JobSystem::WakeWorkers( uint32_t InCount )
+    {
+        // A worker counts itself asleep and then looks at the queued count once more; this runs
+        // after the queued count moved. One of the two always sees the other, so a job queued as a
+        // worker goes to sleep is either seen by it or gets it a wake-up here. A count released
+        // for a worker that didn't sleep after all wakes one later for nothing, once.
+        const int32_t sleeping = m_sleepingWorkers.load( std::memory_order_seq_cst );
+        if( sleeping <= 0 )
         {
-            if( count > 1 )
-            {
-                m_sleepCondition.notify_all();
-            }
-            else
-            {
-                m_sleepCondition.notify_one();
-            }
+            return;
         }
+        m_wake.release( static_cast<std::ptrdiff_t>( InCount < static_cast<uint32_t>( sleeping ) ? InCount : static_cast<uint32_t>( sleeping ) ) );
     }
 
 
@@ -228,20 +351,28 @@ namespace Jobs
         // Own queue first, newest job first (cache-warm).
         {
             Queue& own = m_queues[threadIndex];
-            std::lock_guard<std::mutex> lock( own.Lock );
-            if( !own.Jobs.empty() )
+            if( own.Count.load( std::memory_order_acquire ) != 0 )
             {
-                outJob = own.Jobs.back();
-                own.Jobs.pop_back();
-                m_queuedJobs.fetch_sub( 1, std::memory_order_acq_rel );
-                return true;
+                std::lock_guard<std::mutex> lock( own.Lock );
+                if( !own.Jobs.empty() )
+                {
+                    outJob = own.Jobs.back();
+                    own.Jobs.pop_back();
+                    own.Count.store( static_cast<uint32_t>( own.Jobs.size() ), std::memory_order_release );
+                    m_queuedJobs.fetch_sub( 1, std::memory_order_acq_rel );
+                    return true;
+                }
             }
         }
 
-        // Steal the oldest job from someone else.
+        // Steal the oldest job from someone else. A queue that says it is empty isn't touched.
         for( uint32_t offset = 1; offset < m_queueCount; ++offset )
         {
             Queue& victim = m_queues[( threadIndex + offset ) % m_queueCount];
+            if( victim.Count.load( std::memory_order_acquire ) == 0 )
+            {
+                continue;
+            }
             std::unique_lock<std::mutex> lock( victim.Lock, std::try_to_lock );
             if( !lock.owns_lock() )
             {
@@ -252,6 +383,7 @@ namespace Jobs
             {
                 outJob = victim.Jobs.front();
                 victim.Jobs.pop_front();
+                victim.Count.store( static_cast<uint32_t>( victim.Jobs.size() ), std::memory_order_release );
                 m_queuedJobs.fetch_sub( 1, std::memory_order_acq_rel );
                 return true;
             }
@@ -260,8 +392,34 @@ namespace Jobs
     }
 
 
+    void JobSystem::RunRange( void* InTask, uint32_t, uint32_t )
+    {
+        RangeTask& task = *static_cast<RangeTask*>( InTask );
+        for( ;; )
+        {
+            const uint32_t batch = task.Next.fetch_add( 1, std::memory_order_relaxed );
+            if( batch >= task.BatchCount )
+            {
+                return;
+            }
+            const uint32_t begin = batch * task.BatchSize;
+            const uint32_t end = begin + task.BatchSize < task.Count ? begin + task.BatchSize : task.Count;
+            // Each batch is a job in the lane's count, as when batches were queued one by one.
+            JobTimer timer( *task.System );
+            task.Invoke( task.Callable, begin, end );
+        }
+    }
+
+
     void JobSystem::Execute( Job& job )
     {
+        if( job.Range )
+        {
+            // A ParallelFor helper: one zone for all the batches it claims; RunRange times each.
+            OPTICK_EVENT_DYNAMIC( job.Name ? job.Name : "Job" );
+            job.Function( job.Context, job.Begin, job.End );
+        }
+        else
         {
             // Each job's zone, on whichever thread runs it (a worker, or a thread helping in Wait).
             OPTICK_EVENT_DYNAMIC( job.Name ? job.Name : "Job" );
@@ -305,7 +463,8 @@ namespace Jobs
         const bool timeIdle = timeMainWait || s_jobDepth > 0;
         uint64_t idleNanoseconds = 0;
         int64_t idleSince = 0;
-        int idleSpins = 0;
+        int64_t spinSince = 0;
+        uint32_t idleSpins = 0;
         while( !counter.IsDone() )
         {
             if( m_queueCount > 0 && TryRunOne( threadIndex ) )
@@ -316,21 +475,30 @@ namespace Jobs
                     idleSince = 0;
                 }
                 idleSpins = 0;
+                spinSince = 0;
                 continue;
             }
-            // The remaining jobs are running on other threads.
-            if( timeIdle && idleSince == 0 )
+            // The remaining jobs are running on other threads. Most are done within a fraction of a
+            // millisecond: look again without giving the core up, and only then start sleeping (a
+            // sleep comes back tens of microseconds late, on every one of a frame's loops).
+            if( idleSpins++ % kSpinsPerClockRead == 0 )
             {
-                idleSince = NowNanoseconds();
+                const int64_t now = NowNanoseconds();
+                if( timeIdle && idleSince == 0 )
+                {
+                    idleSince = now;
+                }
+                if( spinSince == 0 )
+                {
+                    spinSince = now;
+                }
+                else if( now - spinSince > std::chrono::duration_cast<std::chrono::nanoseconds>( kWaitSpin ).count() )
+                {
+                    std::this_thread::sleep_for( std::chrono::microseconds( 50 ) );
+                    continue;
+                }
             }
-            if( ++idleSpins < 64 )
-            {
-                std::this_thread::yield();
-            }
-            else
-            {
-                std::this_thread::sleep_for( std::chrono::microseconds( 50 ) );
-            }
+            CpuRelax();
         }
         if( idleSince != 0 )
         {
@@ -374,30 +542,48 @@ namespace Jobs
         s_threadIndex = threadIndex;
         ME_PROFILE_THREAD( m_laneNames[threadIndex].c_str() );
 
-        int idleSpins = 0;
+        uint32_t idleSpins = 0;
+        int64_t spinSince = 0;
         while( m_running.load( std::memory_order_acquire ) )
         {
             if( TryRunOne( threadIndex ) )
             {
                 idleSpins = 0;
+                spinSince = 0;
                 continue;
             }
 
-            if( ++idleSpins < 256 )
+            // Nothing to run: keep looking for a moment (the next loop of a busy stretch finds this
+            // worker ready), without the system call a yield is.
+            if( idleSpins++ % kSpinsPerClockRead == 0 )
             {
-                std::this_thread::yield();
-                continue;
+                const int64_t now = NowNanoseconds();
+                if( spinSince == 0 )
+                {
+                    spinSince = now;
+                }
+                else if( now - spinSince > std::chrono::duration_cast<std::chrono::nanoseconds>( kWorkerSpin ).count() )
+                {
+                    // Nothing for a while: sleep until work arrives (see WakeWorkers for why a job
+                    // queued right now isn't missed; the timeout is only a guard).
+                    OPTICK_EVENT( "Worker Sleep", Optick::Category::WaitEmpty );
+                    m_sleepingWorkers.fetch_add( 1, std::memory_order_seq_cst );
+                    if( m_queuedJobs.load( std::memory_order_seq_cst ) <= 0 && m_running.load( std::memory_order_seq_cst ) )
+                    {
+                        (void)m_wake.try_acquire_for( std::chrono::milliseconds( 100 ) );
+                    }
+                    m_sleepingWorkers.fetch_sub( 1, std::memory_order_seq_cst );
+                    // Woken with more queued than this worker will take: pass the wake-up on.
+                    if( m_queuedJobs.load( std::memory_order_seq_cst ) > 1 )
+                    {
+                        WakeWorkers( 2 );
+                    }
+                    idleSpins = 0;
+                    spinSince = 0;
+                    continue;
+                }
             }
-
-            // Nothing to do for a while: sleep until work arrives.
-            OPTICK_EVENT( "Worker Sleep", Optick::Category::WaitEmpty );
-            std::unique_lock<std::mutex> lock( m_sleepMutex );
-            m_sleepingWorkers.fetch_add( 1, std::memory_order_acq_rel );
-            m_sleepCondition.wait_for( lock, std::chrono::milliseconds( 5 ), [this]() {
-                return !m_running.load( std::memory_order_acquire ) || m_queuedJobs.load( std::memory_order_acquire ) > 0;
-            } );
-            m_sleepingWorkers.fetch_sub( 1, std::memory_order_acq_rel );
-            idleSpins = 0;
+            CpuRelax();
         }
     }
 }

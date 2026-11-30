@@ -2,11 +2,11 @@
 
 The engine's two cross-cutting runtime services: `Jobs::JobSystem`, a work-stealing job system with counters and `ParallelFor`, and `EventManager`, a typed publish/subscribe bus with immediate and queued delivery. This doc is the **threading rulebook** — what may run on a job and what must stay on the main thread.
 
-> Verified against engine commit dab803a2, 2026-10-08; the "What's threaded today" map against d2c1e6b2, 2026-11-06; the background lane and thread inventory against ME-319's commits, 2026-11-06; the physics task bridge against bdfedae8, 2026-10-09; typed `Listen` receivers against 07595696 plus the typed-events change, 2026-10-16.
+> The render thread in the thread inventory against f59c620d, 2026-11-30; the job system's worker count, shared-counter `ParallelFor` and idle behaviour against f59c620d plus that change, 2026-11-30. Verified against engine commit dab803a2, 2026-10-08; the "What's threaded today" map against d2c1e6b2, 2026-11-06; the background lane and thread inventory against ME-319's commits, 2026-11-06; the physics task bridge against bdfedae8, 2026-10-09; typed `Listen` receivers against 07595696 plus the typed-events change, 2026-10-16.
 
 ## Overview
 
-- `Jobs::JobSystem::Get()` starts `hardware_concurrency - 1` workers on first use. Every thread that isn't a worker shares queue 0; workers pop their own queue newest-first and steal oldest-first from the others, then sleep when idle.
+- `Jobs::JobSystem::Get()` starts a worker per physical core but one (`Jobs::GetPhysicalCoreCount() - 1`: the calling thread is the last core's) on first use. Every thread that isn't a worker shares queue 0; workers pop their own queue newest-first and steal oldest-first from the others, then sleep when idle.
 - Longer-than-a-frame work (IO, nav builds, terrain cooks) runs on `Jobs::BackgroundLane`, a few low-priority threads of its own with futures, a cooperative `ParallelFor` and in-order `SerialQueue`s (ME-319).
 - Waiting on a `Jobs::Counter` *helps* — the waiting thread executes queued jobs — so nested parallelism (waiting inside a job) cannot deadlock.
 - Events: `Fire()` dispatches immediately on the main thread; `Queue()` copies the event and delivers it at the start of the next frame and is safe from any thread.
@@ -43,7 +43,10 @@ jobs.Run( counter, []() { /* ... */ } );
 jobs.Wait( counter );   // runs other jobs while waiting
 ```
 
-- `ParallelFor` picks a batch size giving about four batches per thread (never below `minBatchSize`), queues all batches but the first, runs the first itself, then waits. It allocates nothing: jobs point at the caller's callable.
+- `ParallelFor` picks a batch size giving about four batches per thread (never below `minBatchSize`). It doesn't queue the batches: it queues one helper job per batch beyond the first, as many as there are workers at most, and the helpers and the caller claim batches from one shared counter (`JobSystem::RunRange`) until none are left. The caller runs the first batch right away, keeps claiming, then waits for its helpers. A loop of a hundred batches is a handful of queue operations, and a helper that arrives after the work is gone returns at once. It allocates nothing: the helpers point at a task on the caller's stack.
+- **Workers:** a worker per physical core but one, not per hardware thread. The frame's parallel work is short and bound by memory, where a core's second thread adds little; left idle, those threads go to the threads that aren't the frame's (the render thread, FMOD's mixer, the driver, the loaders) and the main thread's own core isn't shared with a worker. `--job-workers N` sets the count for a run (`JobSystem::SetDefaultWorkerCount`, before first use).
+- **Idle workers** look for work for about 20 microseconds without giving up the core (a pause instruction, not a `yield` system call), then sleep on a counting semaphore. `Push` wakes one sleeper and the pusher gets on with its own batches (waking a thread costs the waker a few microseconds each); a worker that wakes to find more queued wakes two more, so a big loop is at full strength in four rounds and a small one is over before the second. A worker counts itself asleep and then checks the queued count once more, so a job queued as it goes to sleep is either seen or wakes it. A thief reads each queue's job count before it touches the queue's mutex, so empty queues cost nothing.
+- **Waiting** (`Wait`, `ParallelFor`'s tail): the waiting thread runs queued jobs; with none left it looks again for about 200 microseconds before it starts sleeping in 50 microsecond steps, so the short tail of a loop isn't rounded up to a sleep.
 - `Run` heap-allocates the callable (use it for coarse tasks).
 - `Submit( counter, fn, context, begin, end )` enqueues a raw range job (for C-style task callbacks).
 - `Engine::GetJobSystem()` returns the same instance; `Engine::Shutdown` stops the workers.
@@ -81,15 +84,15 @@ writes.Flush();                                               // or let the dest
 Every thread the engine starts shows as a named lane in every capture, even while idle:
 
 - **The rule:** the first line of a thread function (or a `std::async` lambda) is `ME_PROFILE_THREAD( "Name" )` (`Modules/Dementia/Source/Profiling/ThreadName.h`). It registers the profiler lane for the thread's lifetime (`OPTICK_THREAD` is a scoped object, so it must sit in the thread function's own scope, never in a helper) and names the OS thread for gdb and `top -H` (Linux keeps 15 characters). Wrap the thread's work in an `OPTICK_EVENT` too. New threads, pools and `std::async` calls get both in the same change.
-- **Jobs:** `JobSystem::Execute` puts a zone around every job, named by `ParallelFor( "Name", count, minBatch, fn )`, `Run( counter, fn, "Name" )` or `Submit( ..., "Name" )` (string literals: kept by pointer). An idle worker's wait is a `Worker Sleep` zone.
+- **Jobs:** `JobSystem::Execute` puts a zone around every job, named by `ParallelFor( "Name", count, minBatch, fn )`, `Run( counter, fn, "Name" )` or `Submit( ..., "Name" )` (string literals: kept by pointer). A `ParallelFor` helper is one zone for all the batches it claims; the caller's own batches have none. An idle worker's wait is a `Worker Sleep` zone.
 - **Linux captures** (`ThirdParty/ChromeTrace/optick.h`, Chrome trace JSON for Perfetto / `chrome://tracing`): registered threads get `thread_name` / `thread_sort_index` metadata and a `Capture` marker at the capture's start, so idle lanes still appear. Order: Main Thread, then lanes in registration order, with numbered names ("Job Worker 1".."N") in numeric order. Threads that exited before the capture started are left out.
-- **Registered today:** Main Thread (`Engine::Init`), Job Worker N, Background N (ME-319), Resource Loader N, Reimport N, File Watcher, Script Runtime Init, Script Build (see *Thread inventory*). Background work is zones on the Background lanes, not threads of its own. Threads started by FMOD, .NET and the GPU driver aren't the engine's and don't appear.
+- **Registered today:** Main Thread (`Engine::Init`), Render Thread (`Moonlight::RenderThread`, a `Render Thread Frame` zone per `bgfx::renderFrame()` call, its wait for the main thread's next frame included), Job Worker N, Background N (ME-319), Resource Loader N, Reimport N, File Watcher, Script Runtime Init, Script Build (see *Thread inventory*). Background work is zones on the Background lanes, not threads of its own. Threads started by FMOD, .NET and the GPU driver aren't the engine's and don't appear.
 
 ### Worker utilization (ME-320)
 
 The job system counts who ran jobs, so a frame shows how much of it ran on the workers:
 
-- **Lanes:** lane 0 is `Main` (the main thread, plus any other thread that isn't a worker: they share it) and lanes 1..N are `Job Worker 1..N`. Each lane counts the jobs it ran and its busy time (wall time inside job bodies). A job run inside another job on the same thread (a helping `Wait` in a job) counts as a job, but its time is already inside the outer one, so it isn't counted twice. A job's idle time inside a nested `Wait` (what it waits for is running on other threads) is left out of its busy time, so a fan-out from a worker doesn't count the inner work on both lanes. `ParallelFor`'s first batch, which the caller runs itself, is a job on the caller's lane; a `ParallelFor` small enough for one batch runs inline and isn't counted.
+- **Lanes:** lane 0 is `Main` (the main thread, plus any other thread that isn't a worker: they share it) and lanes 1..N are `Job Worker 1..N`. Each lane counts the jobs it ran and its busy time (wall time inside job bodies). Every `ParallelFor` batch is still one job in these counts, whichever thread claimed it. A job run inside another job on the same thread (a helping `Wait` in a job) counts as a job, but its time is already inside the outer one, so it isn't counted twice. A job's idle time inside a nested `Wait` (what it waits for is running on other threads) is left out of its busy time, so a fan-out from a worker doesn't count the inner work on both lanes. `ParallelFor`'s first batch, which the caller runs itself, is a job on the caller's lane; a `ParallelFor` small enough for one batch runs inline and isn't counted.
 - **Wait:** the idle stretches of the main thread's top-level `Wait`s (`ParallelFor`'s included), not the jobs it ran while helping: how long it sat waiting for the workers. Waits inside a job aren't counted here; their idle time comes off that job's busy time.
 - **Proof:** `Tests/Source/JobTests.cpp` (`*ME-320*`): every batch is one job; same-thread nesting and a worker idle in a nested `Wait` each count the work once; the main thread's wait leaves out a job it had to run itself.
 - **Cost:** two `steady_clock` reads per job (and two per idle stretch in a `Wait`) and relaxed atomic adds into a cache-line-aligned counter per lane (a worker only writes its own). No locks on the job path.
@@ -126,7 +129,8 @@ Every thread the engine starts. `Engine::Init` logs the bound, e.g. `Threads: ma
 | Thread(s) | Count | Lifetime | What runs there |
 |-----------|-------|----------|-----------------|
 | Main Thread | 1 | process | the frame, World, scripts, UI, bgfx submission |
-| Job Worker 1..N | hardware threads - 1 | process | frame jobs (`ParallelFor`, `Run`, physics tasks; see *What's threaded today*) |
+| Render Thread | 1, when the renderer is threaded (game builds by default) | first threaded renderer to exit | bgfx's backend: the graphics API calls and the present (`Modules/Moonlight/Source/RenderThread.h`, `Docs/Rendering-Pipeline.md`). Engine code never runs on it except `BGFXCallback` (screenshots, fatals) |
+| Job Worker 1..N | physical cores - 1 (`--job-workers N`) | process | frame jobs (`ParallelFor`, `Run`, physics tasks; see *What's threaded today*) |
 | Background 1..N | hardware threads / 4, 2..4 | `Engine::Init` to `Engine::Shutdown` | lane tasks, each a zone: `Scene Read` (`SceneStreaming::LoadAsync`, `LoadingScreen`), `Save Write`, `Terrain Preview` / `Page` / `Stream` / `Cook`, `Nav Bake` / `Nav Carve` / `NavMesh Tiles` (Low), `Sky Noise` + `DynamicSky::NoiseSlices`, `Terrain Texture Pack` (a Low `SerialQueue`), and in the editor `Shader Graph Preview`, `MitchTree Generate`, `Terrain Stream Cook` (Low) |
 | Resource Loader 1..N | hardware threads / 4, 1..4 | first async load to exit | `ResourceCache` async loads (the IO pool, kept: its queue orders loads and finalizes them on the main thread) |
 | Reimport 1..N | hardware threads / 4, 1..4 | tools builds, first reimport to exit | asset re-exports (shader compiles, model imports) |
@@ -146,7 +150,7 @@ Stays on the main thread every frame:
 | Navigation crowd | `surface.Crowd->update` (`Source/Cores/NavigationCore.cpp:1543`) | One Detour `dtCrowd::update` per surface; not split into jobs |
 | UI | RmlUi in `RmlUiCore::Update` (`UI Update`) | RmlUi isn't thread-safe and reads script-set models |
 | Audio | `AudioCore` (`Audio` scope) | Listener/emitter updates walk the World; FMOD mixes on its own threads |
-| bgfx submission and `bgfx::frame()` | `BGFXRenderer::Render` (`Render Submit`, then `bgfx::frame()` in the `Renderer::Frame` zone) | bgfx runs single-threaded (`bgfx::renderFrame` before `init`), so `frame()` renders on the main thread; FND-12/FND-13 move this |
+| bgfx submission and `bgfx::frame()` | `BGFXRenderer::Render` (`Render Submit`, then `bgfx::frame()` in the `Renderer::Frame` zone) | Every bgfx call is made from the main thread (bgfx's API thread). Threaded (game builds), `frame()` only hands the frame to the render thread and waits for it to finish the frame before; single-threaded (the editor, macOS, `--no-render-thread`) it also issues and presents the frame. Submission itself is serial: one encoder (FND-13 would split it) |
 
 ### Events
 
@@ -213,7 +217,8 @@ If a job needs any of the above, record the intent in the job's own slice of a r
 ## Caveats & Fragility
 
 - **No exception isolation**: a throwing job terminates the process (the crash handler reports it).
-- **Idle workers spin briefly then sleep** (up to 5 ms wake-up latency for the first job after a long idle period).
+- **Idle workers spin briefly then sleep**: the first job after an idle stretch waits for a sleeping worker to be woken (tens of microseconds). The caller of a `ParallelFor` never waits for that: it claims batches itself meanwhile.
+- **The worker count is physical cores - 1** and nothing rebalances it at runtime: a machine whose cores are busy with something else gets no fewer workers. `--job-workers` is the only override.
 - **Queued events are copied** — event types used with `Queue()` must be copyable.
 - `SceneGraphTestCore` (game) rotates transforms inside jobs; parents and children can be in different batches, so their dirty flags are written concurrently. It works in practice but isn't a pattern to copy.
 

@@ -2,7 +2,7 @@
 
 MitchEngine's ECS is an **Entity–Component–Core** design: entities are generational IDs into a slot table of records, components live in per-type paged pools, and *cores* are the systems — each declares a `ComponentFilter` and holds the entities that match it. `World` owns all of it and applies structural changes at **sync points** (`World::Simulate`). This doc covers the machinery, the component lifecycle and the recipes for adding components and cores.
 
-> Verified against engine commit dab803a2, 2026-10-08.
+> Verified against engine commit dab803a2, 2026-10-08; transforms against f59c620d plus the dirty-branch change, 2026-11-30.
 
 ## Overview
 
@@ -153,6 +153,10 @@ ME_REGISTER_CORE( RegenCore )
 5. **Big side effects are queued** in a singleton component and resolved at one call site (deferred FX, spawns, and the like).
 
 Singletons so far (ME-297): `SingletonInput` (the networked actions' command layout and the local command, `Components/Networking/SingletonInput.h`); `SingletonCamera` (the main camera, `Components/Camera.h`: `Camera::GetMain( world )`, was the static `Camera::CurrentCamera`). Cores, components and C# bindings reach another per-world core through their own world (`GetWorld().GetCore<T>()`, an entity's `Parent.GetWorld()`, the script world), not `GetEngine()`: `RenderCore`'s physics, a transform's scene root, `UIModel`'s RmlUi core, `NavMeshSurface`, `Animator` and `Model`. `GetEngine()` stays for what is the process's: the window, the renderer, input devices, the clock and scene loading. A core's own state is per world already when each world has its own instance of the core: `NetCore` (the session, replication, prediction, the replay recorder and playback, NET-7's presentation offset) is added to one world, so a killcam or replay world gets its own `NetCore`, read through `World::GetCore<NetCore>()`; its session events (`NetSessionEvent`) carry their `Source` world and `ScriptCore` takes only its own. The engine-owned cores that serve one world each (camera, render, UI) keep their caches, and what other systems read of them (the main camera) is a singleton. The renderer's camera cache is still the process's: two worlds' main cameras would both be `IsMain` there and only the first presents, so one world is presented a frame: the Player switches its `CameraCore` / `RenderCore` off screen while a killcam's replay world is presented (`SetPresented`, ME-323; Networking.md, Killcams and Limits). The two-world proof is `NetReplayPlaybackTests.cpp`'s "World singletons" case (`Docs/Networking.md`, Proofs).
+
+### Transforms
+
+`Transform` caches its world matrix and recomputes it lazily. Marking one dirty marks everything below it, and flags it and its ancestors as holding something dirty (`Transform::FlagDirtyAbove`), so `Transform::UpdateAll` walks down from each world's roots only along the branches with something to resolve; branches at rest are never visited. The roots are found again (a scan of the pool) only when a transform was made, destroyed or reparented since the last call. A matrix read on its own (`GetLocalToWorldMatrix` from gameplay) resolves that transform and its ancestors and leaves its children dirty and its flag up, so `UpdateAll` still reaches them. A transform outside the World (a compact model's node poses) can raise a flag for its owner instead (`Transform::SetDirtySignal`). Proof: `Tests/Source/ECSTests.cpp`, "UpdateAll resolves what is dirty wherever it sits".
 
 ## Caveats & Fragility
 

@@ -243,7 +243,15 @@ void main()
 
 	float marchEnd = min(distance, u_fogVolume.z);
 	float marchStart = min(u_fogParams.w, marchEnd);
-	int steps = int(u_fogVolume.w);
+	// The steps are laid out once, for a ray as long as the march distance: boundaries at the
+	// square of the step's fraction, so they are short near the camera. A ray that ends sooner
+	// takes the first of those same steps and stops, instead of squeezing all of them into its
+	// own length: a wall five metres away is sampled as finely as the air five metres along a
+	// ray to the sky, and no finer. Indoors that is about half the steps.
+	float fullSteps = max(u_fogVolume.w, 1.0);
+	float fullLength = max(u_fogVolume.z - min(u_fogParams.w, u_fogVolume.z), 1e-3);
+	float rayFraction = clamp((marchEnd - marchStart) / fullLength, 0.0, 1.0);
+	int steps = int(min(ceil(fullSteps * sqrt(rayFraction)), fullSteps));
 	float jitter = fract(interleavedGradientNoise(gl_FragCoord.xy) + u_fogProjection2.w);
 	float lightSamples = clamp(u_fogScatter.x, 1.0, float(FOG_MAX_LIGHT_SAMPLES));
 
@@ -255,11 +263,11 @@ void main()
 		{
 			break;
 		}
-		// The same quadratic spacing as FogScatter, so the sun's shafts and the ambient fog match it.
-		float startFraction = float(i) / max(u_fogVolume.w, 1.0);
-		float endFraction = float(i + 1) / max(u_fogVolume.w, 1.0);
-		float stepStart = mix(marchStart, marchEnd, startFraction * startFraction);
-		float stepEnd = mix(marchStart, marchEnd, endFraction * endFraction);
+		// Quadratic spacing along the full march; the last step ends where the ray does.
+		float startFraction = float(i) / fullSteps;
+		float endFraction = float(i + 1) / fullSteps;
+		float stepStart = marchStart + fullLength * startFraction * startFraction;
+		float stepEnd = min(marchStart + fullLength * endFraction * endFraction, marchEnd);
 		float stepLength = stepEnd - stepStart;
 		float t = mix(stepStart, stepEnd, jitter);
 		vec3 p = origin + dir * t;
@@ -277,6 +285,11 @@ void main()
 			float stepTransmittance = exp(-sigma * stepLength);
 			scattered += transmittance * light * (1.0 - stepTransmittance);
 			transmittance *= stepTransmittance;
+			if (transmittance < 0.004)
+			{
+				// Nothing behind this shows through: under half a level of an 8-bit image.
+				break;
+			}
 		}
 	}
 	if (marchEnd > marchStart)

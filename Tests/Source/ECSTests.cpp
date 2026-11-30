@@ -426,6 +426,87 @@ TEST_CASE( "Transform: moving a parent updates cached child matrices" )
 }
 
 
+TEST_CASE( "Transform: UpdateAll resolves what is dirty wherever it sits, and only walks to it" )
+{
+    auto world = std::make_shared<World>();
+    auto make = [&world]( const char* InName, Transform* InParent ) -> Transform& {
+        EntityHandle entity = world->CreateEntity( InName );
+        Transform& transform = entity->AddComponent<Transform>();
+        if( InParent )
+        {
+            transform.SetParent( *InParent );
+        }
+        return transform;
+    };
+    // root -> a -> b -> c, and a wide branch of siblings at rest beside them.
+    Transform& root = make( "Root", nullptr );
+    Transform& a = make( "A", &root );
+    Transform& b = make( "B", &a );
+    Transform& c = make( "C", &b );
+    Transform& rest = make( "Rest", &root );
+    std::vector<Transform*> still;
+    for( int i = 0; i < 300; ++i )
+    {
+        still.push_back( &make( "Still", &rest ) );
+        still.back()->SetPosition( Vector3( static_cast<float>( i ), 0.f, 0.f ) );
+    }
+    world->Simulate();
+    Transform::UpdateAll( *world );
+    CHECK_FALSE( c.IsDirty() );
+    CHECK_FALSE( still.back()->IsDirty() );
+
+    // A leaf deep in one branch: resolved, and the branch at rest stays as it was.
+    c.SetPosition( Vector3( 0.f, 2.f, 0.f ) );
+    CHECK( c.IsDirty() );
+    Transform::UpdateAll( *world );
+    CHECK_FALSE( c.IsDirty() );
+    CHECK( c.GetWorldPosition().y == doctest::Approx( 2.f ) );
+    CHECK( still[10]->GetWorldPosition().x == doctest::Approx( 10.f ) );
+
+    // A parent moved, then one transform under it read on its own (which resolves that one and its
+    // ancestors, and leaves its children dirty): UpdateAll still reaches the children.
+    a.SetPosition( Vector3( 5.f, 0.f, 0.f ) );
+    CHECK( b.GetWorldPosition().x == doctest::Approx( 5.f ) );
+    CHECK_FALSE( a.IsDirty() );
+    CHECK_FALSE( b.IsDirty() );
+    CHECK( c.IsDirty() );
+    Transform::UpdateAll( *world );
+    CHECK_FALSE( c.IsDirty() );
+    CHECK( c.GetWorldPosition().x == doctest::Approx( 5.f ) );
+    CHECK( c.GetWorldPosition().y == doctest::Approx( 2.f ) );
+
+    // A whole branch moved at its top.
+    rest.SetPosition( Vector3( 0.f, 0.f, 7.f ) );
+    Transform::UpdateAll( *world );
+    for( Transform* transform : still )
+    {
+        REQUIRE_FALSE( transform->IsDirty() );
+    }
+    CHECK( still[42]->GetWorldPosition().x == doctest::Approx( 42.f ) );
+    CHECK( still[42]->GetWorldPosition().z == doctest::Approx( 7.f ) );
+
+    // A dirty subtree moved under a branch at rest, and a transform made after the last update.
+    c.SetPosition( Vector3( 0.f, 3.f, 0.f ) );
+    c.SetParent( *still[0] );
+    Transform& late = make( "Late", still[1] );
+    late.SetPosition( Vector3( 0.f, 1.f, 0.f ) );
+    Transform::UpdateAll( *world );
+    CHECK_FALSE( c.IsDirty() );
+    CHECK_FALSE( late.IsDirty() );
+    CHECK( c.GetWorldPosition().y == doctest::Approx( 3.f ) );
+    CHECK( c.GetWorldPosition().z == doctest::Approx( 7.f ) );
+    CHECK( late.GetWorldPosition().x == doctest::Approx( 1.f ) );
+    CHECK( late.GetWorldPosition().y == doctest::Approx( 1.f ) );
+
+    // A subtree detached (it becomes a root) and moved.
+    b.DetachFromParent();
+    b.SetPosition( Vector3( -4.f, 0.f, 0.f ) );
+    Transform::UpdateAll( *world );
+    CHECK_FALSE( b.IsDirty() );
+    CHECK( b.GetWorldPosition().x == doctest::Approx( -4.f ) );
+}
+
+
 TEST_CASE( "Transform: world space setters, rotation and reparenting" )
 {
     auto world = MakeWorld();

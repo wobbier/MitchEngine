@@ -175,6 +175,12 @@ void Engine::Init( Game* game )
     }
 
     m_game = game;
+    // --job-workers N: the frame's job workers, before anything starts them (the default is a
+    // worker per physical core but the main thread's; Jobs::JobSystem).
+    if( CommandLine::Has( "--job-workers" ) )
+    {
+        Jobs::JobSystem::SetDefaultWorkerCount( static_cast<uint32_t>( std::max( 1, CommandLine::GetInt( "--job-workers", 0 ) ) ) );
+    }
     // --record-deps <file>: note every asset this run reads, for the cooker (written on exit).
     Cook::StartRecordingIfRequested();
 
@@ -1449,7 +1455,7 @@ void Engine::Shutdown()
 
 void Engine::LogThreadInventory()
 {
-    // ME-319: every thread the engine starts, bounded: the job workers (hardware threads - 1), the
+    // ME-319: every thread the engine starts, bounded: the job workers (physical cores - 1), the
     // background lane and the resource loaders (hardware threads / 4 each, at most 4), and in tools
     // builds the reimport pool and the file watcher. Script Runtime Init (startup) and Script Build
     // (tools, hot reload) come and go but count towards the bound; FMOD, .NET and driver threads

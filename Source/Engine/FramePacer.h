@@ -158,15 +158,17 @@ public:
             return;
         }
 
-        // This thread's work per frame, and how uneven it is (slow to forget a long frame): the
-        // margin has to cover the frame that runs long.
+        // This thread's work per frame, and how uneven it usually is: the margin covers the frame
+        // that runs a little long. The rare frame that runs very long (a spawn, a load) counts for
+        // no more than a few times the usual: a margin wide enough for it would give up the gain
+        // on every other frame, and that frame arrives late whatever the margin.
         if( m_work <= 0.0 )
         {
             m_work = InInput.Work;
         }
-        const double deviation = std::abs( InInput.Work - m_work );
-        m_work += ( InInput.Work - m_work ) * 0.15;
-        m_workJitter += ( deviation - m_workJitter ) * ( deviation > m_workJitter ? 0.3 : 0.02 );
+        const double deviation = std::min( std::abs( InInput.Work - m_work ), 3.0 * m_workJitter + 0.5 );
+        m_work += ( std::clamp( InInput.Work, m_work - 3.0 * m_workJitter - 0.5, m_work + 3.0 * m_workJitter + 0.5 ) - m_work ) * 0.15;
+        m_workJitter += ( deviation - m_workJitter ) * 0.05;
         double margin = kMargin + 2.0 * m_workJitter;
         if( InInput.VSync )
         {

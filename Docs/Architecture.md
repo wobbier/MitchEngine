@@ -2,7 +2,7 @@
 
 MitchEngine is a C++20 game engine organized as a small set of static-library modules around an ECS runtime. A singleton `Engine` owns the window, renderer, job system, and `World`; games subclass `Game` and are wired in with the `ME_APPLICATION_MAIN` macro. This doc covers the module layout, the engine lifecycle (init → frame loop → shutdown), the split between engine-owned and scene-loaded cores, and the compile-time feature-flag system that gates everything else.
 
-> Verified against engine commit 7e869c6e, 2026-10-09; engine-owned cores and physics against 8fdd99b1, 2026-10-09; animation against 07617c5f, 2026-10-09; audio against afce7083, 2026-10-09; scripting against 6a4b006f, 2026-10-09; navigation against 8d6769a5, 2026-10-10; `--frame-time` and screenshot regression against 8ef02b56, 2026-10-10; `Engine::Collisions` against d6a8e92a plus the per-entity callbacks change, 2026-10-16; resident terrain and render ordering against `73fbac9d` plus the resident terrain change, 2026-10-18; hardware budgets in the frame loop against 3f04199c plus the hardware profiles change, 2026-10-22; temporal volumetric fog under `--frame-time` against 94407e9d plus the concert lighting change, 2026-10-29; render texture scheduling and screenshot regions against 89e036be plus the render texture change, 2026-10-29.
+> Verified against engine commit 7e869c6e, 2026-10-09; engine-owned cores and physics against 8fdd99b1, 2026-10-09; animation against 07617c5f, 2026-10-09; audio against afce7083, 2026-10-09; scripting against 6a4b006f, 2026-10-09; navigation against 8d6769a5, 2026-10-10; `--frame-time` and screenshot regression against 8ef02b56, 2026-10-10; `Engine::Collisions` against d6a8e92a plus the per-entity callbacks change, 2026-10-16; resident terrain and render ordering against `73fbac9d` plus the resident terrain change, 2026-10-18; hardware budgets in the frame loop against 3f04199c plus the hardware profiles change, 2026-10-22; temporal volumetric fog under `--frame-time` against 94407e9d plus the concert lighting change, 2026-10-29; render texture scheduling and screenshot regions against 89e036be plus the render texture change, 2026-10-29; frame pacing and the render thread in the frame loop against f59c620d, 2026-11-30.
 
 ## Overview
 
@@ -106,6 +106,7 @@ Consequences: core update order is partly hardcoded (engine cores) and partly pr
 
 ```mermaid
 flowchart TD
+    A0["FramePacer::Wait(): start just in time for the GPU"] --> A
     A["GameWindow->ParseMessageQueue()"] --> B{"ShouldClose() and Game::OnQuitRequested()?"}
     B -- yes --> Z["StopGame, break, Engine::Shutdown"]
     B -- no --> C["EventManager::FirePendingEvents()"]
@@ -131,19 +132,22 @@ flowchart TD
     M --> P["Render: Game::PreRender, UI->Render, Renderer::Render, UI->PostRender, Game::PostRender"]
     P --> P2["DebugDraw::EndFrame, FrameStats::EndFrame"]
     P2 --> Q["Automation hooks, Input::PostUpdate, ResourceCache::Dump, frame-rate limiter"]
-    Q --> A
+    Q --> A0
 ```
 
 Timing details worth knowing:
 
+- **Where the frame goes after `Renderer::Render`**: in game builds bgfx's backend runs on a render thread, so `bgfx::frame()` hands the frame over and the loop starts the next one while it is issued and presented (`Docs/Rendering-Pipeline.md`, Threads, frame latency and pacing). The editor, macOS and `--no-render-thread` runs issue it inside `bgfx::frame()`.
+- **Frame pacing**: `FramePacer::Wait` sleeps at the very top of the frame, before the window's messages and input are read, when the GPU or the display is the limit; `FramePacer::Update` plans that sleep right after `Renderer::Render` from the renderer's statistics. The sleep is inside the frame's measured time. `Graphics.LowLatency` (`Docs/Player-Settings.md`) and `--frame-pacing off|handoff|full` choose its mode.
 - **Delta**: the clock delta is clamped to `m_maxFrameDelta` (250 ms) so hitches don't produce a burst of catch-up steps. While paused the scaled delta is 0, except after `Engine::StepFrame`, which advances exactly one fixed step.
 - **Fixed steps**: the accumulator gains the scaled delta and runs up to 8 steps of `Engine::GetFixedTimeStep()` (default 1/60 s); a larger backlog is dropped. `UpdateContext::GetInterpolationAlpha()` reports progress toward the next step for smoothing. Inside `FixedUpdate`, `GetDeltaTime()` returns the fixed delta.
 - **Settings**: `FixedTimeStep` and `MaxFrameRate` in `Engine.cfg`, overridable with `--fixed-step` / `--max-fps`. `Engine::SetTimeScale`, `SetPaused`, `StepFrame` and `SetMaxFrameRate` are available at runtime.
 - `TerrainCore` publishes resident terrain before physics synchronization and again before render preparation. Required terrain failures hold 3D physics stepping; other gameplay updates continue. Render commands are built after resource finalization and the cameras' late updates (`Docs/Terrain.md`).
+- **Renderer start-up settings**: `RenderThread` (bool) and `MaxFrameLatency` (1 to 3, default 2) in `Engine.cfg`, overridable with `--render-thread` / `--no-render-thread` and `--max-frame-latency N`. Both are fixed for the run.
 - `CameraCore` (`Cameras`) has **no early update** — its `Update` runs in the late-update block, after game logic.
 - In non-editor builds, `EditorCamera.OutputSize` is refreshed from the window each frame inside the render block — the member named "EditorCamera" is used as the backbuffer camera descriptor in game builds too.
 - **Shutdown of scripting**: `ScriptEngine::Shutdown` closes the .NET host in `Engine::Shutdown`, before static destructors run.
-- Command-line automation (`--frames`, `--screenshot`, `--perf-report`, `--trace`, `--scene`, `--no-ui`, `--width`/`--height`) is handled by `Source/Engine/AutomationRunner.cpp`. `--frame-log X.csv` writes a line per measured frame: frame, GPU and render-submit milliseconds, draw calls, triangles, and each bgfx view's CPU/GPU time (it turns `FrameStats::DetailedGpuTimings` on). Use it with `--trace` to find which frames of a run are slow and whether the GPU, the submit or neither grew. `--trace` starts at frame `--warmup`. `--frame-time S` makes every frame advance exactly S seconds of game time, whatever the frame really took, so a capture after N frames is repeatable. Two more things keep it repeatable:
+- Command-line automation (`--frames`, `--screenshot`, `--perf-report`, `--trace`, `--scene`, `--no-ui`, `--width`/`--height`) is handled by `Source/Engine/AutomationRunner.cpp`. `--frame-log X.csv` writes a line per measured frame: frame, GPU and backend milliseconds, draw calls, triangles, the pacer's columns (`Docs/Rendering-Pipeline.md`), and each bgfx view's CPU/GPU time (it turns `FrameStats::DetailedGpuTimings` on). Use it with `--trace` to find which frames of a run are slow and whether the GPU, the submit or neither grew. `--trace` starts at frame `--warmup`. `--frame-time S` makes every frame advance exactly S seconds of game time, whatever the frame really took, so a capture after N frames is repeatable. Two more things keep it repeatable:
   - **Time is held still** from the screenshot request until the renderer delivers it (`AutomationRunner::IsCaptureFrozen`), so GPU latency can't shift the captured frame.
   - **Background loads finish in request order** in deterministic runs (`ResourceCache::WaitForAsyncLoads`), so GPU objects and their handles come out the same every run.
   

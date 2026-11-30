@@ -8,6 +8,7 @@
 #include <glm/gtc/matrix_transform.hpp>
 #include <glm/gtx/quaternion.hpp>
 #include <algorithm>
+#include <unordered_map>
 #include <atomic>
 #include "Jobs/JobSystem.h"
 
@@ -16,6 +17,14 @@ namespace
 {
     // Set whenever any transform becomes dirty; lets UpdateAll skip fully static frames.
     std::atomic<bool> s_anyTransformDirty{ true };
+    // Moves whenever a transform is made, destroyed or reparented: the set of root transforms may
+    // have changed, so UpdateAll's list of each world's roots is found again.
+    std::atomic<uint64_t> s_hierarchyEpoch{ 1 };
+
+    void HierarchyChanged()
+    {
+        s_hierarchyEpoch.fetch_add( 1, std::memory_order_relaxed );
+    }
 }
 
 ME_REFLECT_BEGIN( Transform )
@@ -31,6 +40,7 @@ Transform::Transform()
     , LocalScale( 1.0f, 1.0f, 1.0f )
 {
     s_anyTransformDirty.store( true, std::memory_order_relaxed );
+    HierarchyChanged();
 }
 
 
@@ -41,6 +51,7 @@ Transform::Transform( const std::string& TransformName )
     , m_pendingName( TransformName )
 {
     s_anyTransformDirty.store( true, std::memory_order_relaxed );
+    HierarchyChanged();
 }
 
 
@@ -49,6 +60,7 @@ Transform::~Transform()
     // Hierarchy links are torn down in OnDestroy, which the World always calls (children first)
     // before destroying a transform. Touching other transforms here would be unsafe during
     // whole-pool teardown.
+    HierarchyChanged();
 }
 
 
@@ -64,6 +76,7 @@ void Transform::Init()
 
 void Transform::OnDestroy()
 {
+    HierarchyChanged();
     if( m_parent )
     {
         auto& siblings = m_parent->m_children;
@@ -331,12 +344,16 @@ void Transform::SetParent( Transform& NewParent, bool keepWorldTransform )
 
     m_parent = &NewParent;
     NewParent.m_children.push_back( this );
+    HierarchyChanged();
 
     if( keepWorldTransform )
     {
         SetWorldMatrix( worldBefore );
     }
     MarkDirty();
+    // This subtree is dirty now; the branch it joined has to say so (MarkDirty's own walk up stops
+    // at this transform when it was flagged already, as a new one is).
+    NewParent.FlagDirtyAbove();
 
     if( World* world = Parent.GetWorld() )
     {
@@ -356,6 +373,7 @@ void Transform::DetachFromParent( bool keepWorldTransform )
     auto& siblings = m_parent->m_children;
     siblings.erase( std::remove( siblings.begin(), siblings.end(), this ), siblings.end() );
     m_parent = nullptr;
+    HierarchyChanged();
 
     if( keepWorldTransform )
     {
@@ -461,9 +479,20 @@ void Transform::SetSiblingIndex( size_t InIndex )
 // Matrices
 // ------------------------------------------------------------------------------------------------
 
+void Transform::FlagDirtyAbove()
+{
+    for( Transform* node = this; node && !node->m_dirtyBelow.load( std::memory_order_relaxed ); node = node->m_parent )
+    {
+        node->m_dirtyBelow.store( true, std::memory_order_relaxed );
+    }
+}
+
+
 void Transform::MarkDirty()
 {
     m_isInverseDirty = true;
+    // Before the children: each of theirs then stops here.
+    FlagDirtyAbove();
     if( m_isWorldDirty )
     {
         // Descendants of a dirty transform are always dirty already.
@@ -526,18 +555,20 @@ const Matrix4& Transform::GetWorldToLocalMatrix()
 }
 
 
-namespace
+void Transform::UpdateSubtree( Transform& InTransform, bool InParentChanged )
 {
-    // Recomputes dirty world matrices below an already-clean transform. Each subtree is touched by
-    // exactly one thread, and parents are always clean before their children are visited.
-    void UpdateSubtree( Transform& transform, bool parentChanged )
+    // Parents are always clean before their children are visited. A transform whose parent
+    // changed is dirty already (marking a transform marks everything below it).
+    const bool changed = InParentChanged || InTransform.m_isWorldDirty;
+    if( changed )
     {
-        bool changed = parentChanged || transform.IsDirty();
-        if( changed )
-        {
-            transform.GetLocalToWorldMatrix();
-        }
-        for( Transform* child : transform.GetChildren() )
+        InTransform.GetLocalToWorldMatrix();
+    }
+    InTransform.m_dirtyBelow.store( false, std::memory_order_relaxed );
+    for( Transform* child : InTransform.m_children )
+    {
+        // A child that isn't flagged has nothing dirty under it: its whole branch is skipped.
+        if( changed || child->m_dirtyBelow.load( std::memory_order_relaxed ) )
         {
             UpdateSubtree( *child, changed );
         }
@@ -553,22 +584,45 @@ void Transform::UpdateAll( World& InWorld )
         return;
     }
 
+    // Each world's root transforms, found again only when the hierarchy changed somewhere: the
+    // scan is the whole pool.
+    struct RootCache
+    {
+        std::vector<Transform*> Roots;
+        uint64_t Epoch = 0;
+    };
+    static std::unordered_map<const World*, RootCache> s_roots;
+    RootCache& cache = s_roots[&InWorld];
+    const uint64_t epoch = s_hierarchyEpoch.load( std::memory_order_relaxed );
+    if( cache.Epoch != epoch )
+    {
+        cache.Epoch = epoch;
+        cache.Roots.clear();
+        InWorld.GetComponentPool<Transform>().ForEach( [&cache]( uint32_t, Transform& transform ) {
+            if( !transform.m_parent )
+            {
+                cache.Roots.push_back( &transform );
+            }
+        } );
+    }
+
     struct Pending
     {
         Transform* Node;
         bool ParentChanged;
     };
 
-    // Walk down from the roots one level at a time (serially) until there are enough independent
-    // subtrees to keep every thread busy, then finish each subtree on its own thread. Deep scenes
-    // with a single root still parallelize this way.
+    // Walk down from the roots one level at a time (serially), along flagged branches only, until
+    // there are enough independent subtrees to keep every thread busy, then finish each subtree on
+    // its own thread. Deep scenes with a single root still parallelize this way.
     std::vector<Pending> frontier;
-    InWorld.GetComponentPool<Transform>().ForEach( [&frontier]( uint32_t, Transform& transform ) {
-        if( !transform.m_parent )
+    for( Transform* root : cache.Roots )
+    {
+        if( root->m_dirtyBelow.load( std::memory_order_relaxed ) )
         {
-            frontier.push_back( { &transform, false } );
+            frontier.push_back( { root, false } );
         }
-    } );
+    }
 
     Jobs::JobSystem& jobs = Jobs::JobSystem::Get();
     const size_t targetSubtrees = static_cast<size_t>( jobs.GetThreadCount() ) * 4;
@@ -583,15 +637,20 @@ void Transform::UpdateAll( World& InWorld )
             {
                 pending.Node->GetLocalToWorldMatrix();
             }
+            pending.Node->m_dirtyBelow.store( false, std::memory_order_relaxed );
             for( Transform* child : pending.Node->m_children )
             {
-                next.push_back( { child, changed } );
+                if( changed || child->m_dirtyBelow.load( std::memory_order_relaxed ) )
+                {
+                    next.push_back( { child, changed } );
+                }
             }
         }
         frontier.swap( next );
     }
 
-    jobs.ParallelFor( "Transform::UpdateAll", static_cast<uint32_t>( frontier.size() ), 1, [&frontier]( uint32_t begin, uint32_t end ) {
+    // A handful of subtrees isn't worth a job each: the walk is over in the time it takes to wake one.
+    jobs.ParallelFor( "Transform::UpdateAll", static_cast<uint32_t>( frontier.size() ), 4, [&frontier]( uint32_t begin, uint32_t end ) {
         for( uint32_t i = begin; i < end; ++i )
         {
             UpdateSubtree( *frontier[i].Node, frontier[i].ParentChanged );

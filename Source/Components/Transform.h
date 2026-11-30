@@ -18,6 +18,10 @@ enum class TransformSpace : uint8_t
 // World matrices are cached and recomputed lazily. Invariant: when a transform is dirty, all of its
 // descendants are dirty too, so marking stops early at already-dirty subtrees. Transform::UpdateAll
 // resolves every dirty matrix on the main thread before render/physics jobs read them concurrently.
+// A second flag says where the dirty ones are: every transform with a dirty transform in its
+// subtree (itself included) carries it, up to the root, so UpdateAll walks down only the branches
+// that hold something to resolve. A scene of thousands of transforms at rest with one moving costs
+// that one's path.
 class Transform
     : public Component<Transform>
 {
@@ -124,6 +128,11 @@ public:
 
 private:
     void MarkDirty();
+    // Flags this transform and its ancestors as holding something dirty (stops at the first
+    // already flagged: everything above it is too).
+    void FlagDirtyAbove();
+    // Resolves the dirty matrices in a subtree and takes its flags down. One thread per subtree.
+    static void UpdateSubtree( Transform& InTransform, bool InParentChanged );
 
     Vector3 LocalPosition;
     Quaternion LocalRotation;
@@ -133,6 +142,10 @@ private:
     Matrix4 WorldToLocalMatrix;
     bool m_isWorldDirty = true;
     bool m_isInverseDirty = true;
+    // This transform or one below it is dirty, or was when it was last looked at: a matrix read
+    // on its own clears m_isWorldDirty but leaves this for UpdateAll, since its children are
+    // still dirty. Atomic because jobs posing different subtrees flag the ancestors they share.
+    std::atomic<bool> m_dirtyBelow{ true };
 
     Transform* m_parent = nullptr;
     std::vector<Transform*> m_children;

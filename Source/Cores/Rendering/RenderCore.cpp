@@ -704,19 +704,31 @@ void RenderCore::Update( const UpdateContext& inUpdateContext )
         {
             return false;
         }
+        // Moved, and (if every other check below passes) nothing else: the command is kept and
+        // only where it is changes. A whole forest sliding past a moving stage is then a matrix
+        // and a bounding box per mesh, not a rebuilt command each.
+        bool moved = false;
+        glm::mat4 movedTo( 1.f );
         if( InPartWorld )
         {
             if( *InPartWorld != command.Transform )
             {
-                return false;
+                moved = true;
+                movedTo = *InPartWorld;
             }
         }
         else
         {
             Transform* transform = entity.TryGetComponent<Transform>();
-            if( !transform || transform->IsDirty() || transform->GetLocalToWorldMatrix().GetInternalMatrix() != command.Transform )
+            if( !transform || transform->IsDirty() )
             {
                 return false;
+            }
+            const glm::mat4& world = transform->GetLocalToWorldMatrix().GetInternalMatrix();
+            if( world != command.Transform )
+            {
+                moved = true;
+                movedTo = world;
             }
         }
         // Screen-door fades and LOD crossfades change every frame they run.
@@ -778,7 +790,8 @@ void RenderCore::Update( const UpdateContext& inUpdateContext )
             return false;
         }
         // The level this frame's camera picks must be the one shown, with no crossfade to start.
-        const uint8_t lod = selectLod( geometry, command.WorldBounds );
+        const AABB worldBounds = moved ? geometry->Bounds.Transformed( Matrix4( movedTo ) ) : command.WorldBounds;
+        const uint8_t lod = selectLod( geometry, worldBounds );
         const uint8_t shown = std::min<uint8_t>( lod, geometry->GetLodCount() );
         if( mesh.m_lodCrossfade.Shown != lod || command.Lod != shown || command.VertexBufferIdx != geometry->GetVertexBuffer().idx
             || command.IndexBufferIdx != geometry->GetIndexBuffer( shown ).idx )
@@ -794,6 +807,14 @@ void RenderCore::Update( const UpdateContext& inUpdateContext )
         if( command.Outlined != outlined || ( outlined && ( command.OutlineColor.InternalVector != outline->Color.InternalVector || command.OutlineWidth != outline->Width ) ) )
         {
             return false;
+        }
+        if( moved )
+        {
+            // A change the renderer has to hear of (its shadow casters and GPU cull records follow
+            // the marks), written in place: this command is this entity's, on this worker.
+            command.Transform = movedTo;
+            command.WorldBounds = worldBounds;
+            meshCache.MarkChanged( slot );
         }
         // In the GPU path's set (ME-401): its cull runs on the GPU, so the cameras' test is left to
         // whoever draws or picks it on the CPU after all (Moonlight::CameraSeesMesh). Its flags stay 0.
