@@ -195,7 +195,7 @@ Flags are driven by `DEFINE_ME_*` preprocessor defines that Sharpmake sets per t
 | `ME_IMGUI` | `(EDITOR \|\| TOOLS \|\| PROFILING) && !HEADLESS` |
 | `ME_BASIC_PROFILER` | `IMGUI && PROFILING` |
 | `ME_HEADLESS` | No window/rendering: the dedicated Server build (`DEFINE_ME_HEADLESS`, `CommonTarget.Mode.Server`; NullWindow, bgfx Noop). Turns off `ME_IMGUI`, `ME_GAME_TOOLS` and `ME_FMOD` (see Networking.md) |
-| `ME_ENABLE_RENDERDOC` | RenderDoc in-app API (`Moonlight/Source/Debug/RenderDocManager.h`): Windows when `DEFINE_ME_RENDERDOC`; Linux always outside Retail. Loaded at runtime whenever RenderDoc is found (`--no-renderdoc` skips it). F11 / Help > RenderDoc captures; `--renderdoc-capture-frame N` captures unattended; files go to `.tmp/Captures/RenderDoc/` |
+| `ME_ENABLE_RENDERDOC` | RenderDoc in-app API (`Moonlight/Source/Debug/RenderDocManager.h`): Windows when `DEFINE_ME_RENDERDOC`; Linux always outside Retail. Compiled in is not loaded: RenderDoc wraps every graphics call once it is in the process (a 2,500-draw Vulkan frame measured 8.8 ms hooked and 5.9 ms without), so it loads only when the run asks for it (`--renderdoc`, `--renderdoc-capture-frame N`, or `ME_RENDERDOC=1` / `ME_RENDERDOC_LIB` in the environment) or when launched from qrenderdoc; `--no-renderdoc` always keeps it out. F11 / Help > RenderDoc captures (F11 without it logs how to get it); `--renderdoc-capture-frame N` captures unattended; files go to `.tmp/Captures/RenderDoc/` |
 | `ME_EDITOR_WIN64` / `ME_EDITOR_MACOS` | Editor + platform composites |
 
 ## Caveats & Fragility

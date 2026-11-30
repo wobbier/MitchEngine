@@ -163,8 +163,9 @@ Class& operator=(Class&&) = delete;
 
 // RenderDoc's in-app API (Moonlight/Source/Debug/RenderDocManager.h; F11 captures). Windows: on
 // when the generator found RenderDoc installed. Linux: compiled in outside Retail, and in the
-// Profile build (Retail with the profilers); librenderdoc.so is dlopen'd at start-up unless
-// --no-renderdoc, or attached when launched from qrenderdoc.
+// Profile build (Retail with the profilers). Compiled in is not loaded: librenderdoc.so is
+// dlopen'd at start-up only for --renderdoc (or ME_RENDERDOC=1), or attached when launched from
+// qrenderdoc, because once loaded it wraps every graphics call.
 #if defined( DEFINE_ME_RENDERDOC ) || ( defined( DEFINE_ME_PLATFORM_LINUX ) && ( !defined( DEFINE_ME_RETAIL ) || defined( DEFINE_ME_PROFILE ) ) )
 #define ME_ENABLE_RENDERDOC IN_USE
 #else

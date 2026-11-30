@@ -34,6 +34,8 @@
 #include "Lighting/ShadowCascades.h"
 #include "Lighting/EnvironmentLighting.h"
 #include "Particles/GpuParticles.h"
+#include "RenderThread.h"
+#include "Profiling/ThreadCpuTime.h"
 #include <glm/gtc/matrix_transform.hpp>
 #include "Primitives/Primitives.h"
 #include "Profiling/FrameStats.h"
@@ -105,9 +107,23 @@ void BGFXRenderer::Create( const RendererCreationSettings& settings )
 {
     OPTICK_EVENT( "BGFXRenderer::Create" );
     PreviousSize = settings.InitialSize;
-    // Call bgfx::renderFrame before bgfx::init to signal to bgfx not to create a render thread.
-    // Most graphics APIs must be used on the same thread that created the window.
-    bgfx::renderFrame();
+    // Where bgfx's backend runs. Threaded: on Moonlight::RenderThread, which must be bgfx's render
+    // thread before bgfx::init. Single-threaded: calling bgfx::renderFrame here, before bgfx::init,
+    // tells bgfx this thread is both, and bgfx::frame() then issues and presents the frame itself.
+    // macOS stays single-threaded (Metal's layer belongs to the window's thread, the main one), and
+    // so does a backend that draws nothing.
+    m_threaded = settings.Threaded && settings.Type != bgfx::RendererType::Noop;
+#if USING( ME_PLATFORM_MACOS ) || USING( ME_PLATFORM_UWP ) || USING( ME_HEADLESS )
+    m_threaded = false;
+#endif
+    if( m_threaded )
+    {
+        Moonlight::RenderThread::Get().BeginContext();
+    }
+    else
+    {
+        bgfx::renderFrame();
+    }
     // Initialize bgfx using the native window handle and window resolution.
     bgfx::Init init;
     init.swapChain.nwh  = settings.WindowPtr;
@@ -122,11 +138,22 @@ void BGFXRenderer::Create( const RendererCreationSettings& settings )
     // Nothing depth-tests on the back buffer (the scene draws offscreen; post, composites, UI and
     // ImGui are flat), so it gets no depth surface (ME-410): a full-screen D24S8 saved.
     init.swapChain.formatDepthStencil = bgfx::TextureFormat::Count;
+    // Frames the CPU may queue ahead of the GPU. bgfx's own default is 3, and when the GPU is the
+    // limit each one is a whole frame between the simulation and the screen.
+    m_maxFrameLatency = static_cast<uint8_t>( std::clamp<int>( settings.MaxFrameLatency == 0 ? kDefaultMaxFrameLatency : settings.MaxFrameLatency, 1, 3 ) );
+    init.swapChain.maxFrameLatency = m_maxFrameLatency;
 #if USING( ME_PLATFORM_MACOS )
     init.reset = BGFX_RESET_VSYNC;
 #else
     init.reset = BGFX_RESET_NONE;// | BGFX_RESET_MSAA_X16;
 #endif
+    if( !m_threaded )
+    {
+        // Single-threaded, bgfx presents a frame at the start of the *next* bgfx::frame() unless
+        // told to flip right after rendering: a finished image otherwise waits out a whole CPU
+        // frame before it is even handed to the display.
+        init.reset |= BGFX_RESET_FLIP_AFTER_RENDER;
+    }
 
 #if USING( ME_PLATFORM_UWP )
     // Something is up with using DX12 and my shaders, so this is the fix for now.
@@ -160,10 +187,17 @@ void BGFXRenderer::Create( const RendererCreationSettings& settings )
         if( !bgfx::init( init ) )
         {
             CLog::Log( CLog::LogType::Error, "BGFX Failed to Init." );
+            if( m_threaded )
+            {
+                Moonlight::RenderThread::Get().EndContext();
+                m_threaded = false;
+            }
             return;
         }
         Moonlight::SetGpuAlive( true );
     }
+    CLog::Log( CLog::LogType::Info, std::string( "Renderer: " ) + ( m_threaded ? "render thread" : "single-threaded" ) + ", frame latency " + std::to_string( m_maxFrameLatency )
+        + ( IsLowLatencySupported() ? ", low latency mode available" : "" ) );
 #if USING( ME_ENABLE_RENDERDOC )
     RenderDoc->Configure();
 #endif
@@ -623,6 +657,7 @@ void BGFXRenderer::Destroy()
     m_pickingPass.reset();
 #endif
     m_postProcess.reset();
+    m_views.Destroy();
     // Commands can hold shader graph assets (and so programs) and GPU particle buffers: drop them
     // while bgfx is alive.
     m_particleBatches.clear();
@@ -744,6 +779,10 @@ void BGFXRenderer::Destroy()
 
     Moonlight::SetGpuAlive( false );
     bgfx::shutdown();
+    if( m_threaded )
+    {
+        Moonlight::RenderThread::Get().EndContext();
+    }
 
 #if USING( ME_ENABLE_RENDERDOC )
     delete RenderDoc;
@@ -789,7 +828,7 @@ void BGFXRenderer::Render( Moonlight::CameraData& EditorCamera, FrameRenderData&
     {
         // Headless: no culling, clustering or passes for a backend that draws nothing. bgfx still
         // advances, so deferred destroys and copied memory are released.
-        m_currentFrame = bgfx::frame();
+        m_currentFrame = SubmitFrame();
         inFrameData.m_currentFrame = m_currentFrame;
         return;
     }
@@ -805,7 +844,7 @@ void BGFXRenderer::Render( Moonlight::CameraData& EditorCamera, FrameRenderData&
 #if USING( ME_IMGUI )
         ImGuiRender->EndFrame();
 #endif
-        m_currentFrame = bgfx::frame();
+        m_currentFrame = SubmitFrame();
         inFrameData.m_currentFrame = m_currentFrame;
         return;
     }
@@ -1009,7 +1048,7 @@ void BGFXRenderer::Render( Moonlight::CameraData& EditorCamera, FrameRenderData&
 #endif
         {
             OPTICK_EVENT( "Renderer::Frame", Optick::Category::Rendering );
-            m_currentFrame = bgfx::frame();
+            m_currentFrame = SubmitFrame();
             inFrameData.m_currentFrame = m_currentFrame;
         }
     }
@@ -1030,6 +1069,87 @@ void BGFXRenderer::GatherFrameStats()
     const double cpuFrequency = stats->cpuTimerFreq > 0 ? static_cast<double>( stats->cpuTimerFreq ) : 1.0;
     out.GpuMilliseconds = stats->gpuTimeEnd > stats->gpuTimeBegin ? double( stats->gpuTimeEnd - stats->gpuTimeBegin ) * 1000.0 / gpuFrequency : 0.0;
     out.RenderThreadMilliseconds = double( stats->cpuTimeEnd - stats->cpuTimeBegin ) * 1000.0 / cpuFrequency;
+    // The pacer's inputs (FrameStats::RenderStats).
+    out.WaitRenderMilliseconds = m_threaded ? double( stats->waitRender ) * 1000.0 / cpuFrequency : 0.0;
+    out.WaitSubmitMilliseconds = m_threaded ? double( stats->waitSubmit ) * 1000.0 / cpuFrequency : 0.0;
+    if( m_threaded )
+    {
+        // The render thread's blocked time includes its wait for this thread's frame: not the GPU.
+        const int64_t blocked = Moonlight::RenderThread::Get().GetLastBlockedNanoseconds();
+        const int64_t cpu = Moonlight::RenderThread::Get().GetLastCpuNanoseconds();
+        out.BackendBlockedMilliseconds = blocked < 0 ? -1.0 : std::max( 0.0, double( blocked ) / 1e6 - out.WaitSubmitMilliseconds );
+        out.BackendCpuMilliseconds = cpu < 0 ? -1.0 : double( cpu ) / 1e6;
+    }
+    else
+    {
+        out.BackendBlockedMilliseconds = m_frameBlockedMilliseconds;
+        out.BackendCpuMilliseconds = m_frameCpuMilliseconds;
+    }
+    {
+        const int64_t now = bx::getHPCounter();
+        const double hpFrequency = double( bx::getHPFrequency() );
+        // The newest submit whose end is known. Threaded: the frame before the one just handed
+        // over, from bgfx's statistics (they are always a frame behind; its times are on bx's
+        // counter). Single-threaded the frame just submitted ended as bgfx::frame() returned.
+        const int64_t submitEnd = m_threaded ? stats->cpuTimeEnd : m_frameReturnTicks;
+        out.SubmitAgeMilliseconds = submitEnd > 0 && now >= submitEnd ? double( now - submitEnd ) * 1000.0 / hpFrequency : 0.0;
+        const uint32_t slot = m_currentFrame % kFrameHistory;
+        out.FrameWorkMilliseconds = m_frameNumbers[slot] == m_currentFrame && m_frameHandOffTicks[slot] > m_frameStartTicks[slot]
+            ? double( m_frameHandOffTicks[slot] - m_frameStartTicks[slot] ) * 1000.0 / hpFrequency : 0.0;
+        out.FrameStartClockMilliseconds = m_frameNumbers[slot] == m_currentFrame ? double( m_frameStartTicks[slot] ) * 1000.0 / hpFrequency : 0.0;
+        out.FrameReturnClockMilliseconds = double( m_frameReturnTicks ) * 1000.0 / hpFrequency;
+        out.SubmitEndClockMilliseconds = double( stats->cpuTimeEnd ) * 1000.0 / hpFrequency;
+    }
+    // The frame whose GPU timings just came back: its simulation start to the GPU finishing it.
+    // GPU timestamps run on the GPU's clock, so they are tied to this one by the frame with the
+    // smallest gap between its hand-off and the GPU starting it (it went straight through).
+    if( stats->gpuFrameNum != m_lastGpuFrame && stats->gpuTimeEnd > stats->gpuTimeBegin && stats->gpuTimerFreq > 0 )
+    {
+        m_lastGpuFrame = stats->gpuFrameNum;
+        const uint32_t slot = stats->gpuFrameNum % kFrameHistory;
+        if( m_frameNumbers[slot] == stats->gpuFrameNum && m_frameHandOffTicks[slot] != 0 && m_frameStartTicks[slot] != 0 )
+        {
+            const double hpFrequency = double( bx::getHPFrequency() );
+            const double gpuBegin = double( stats->gpuTimeBegin ) * 1000.0 / gpuFrequency;
+            const double gpuEnd = double( stats->gpuTimeEnd ) * 1000.0 / gpuFrequency;
+            const double handOff = double( m_frameHandOffTicks[slot] ) * 1000.0 / hpFrequency;
+            const double start = double( m_frameStartTicks[slot] ) * 1000.0 / hpFrequency;
+            const double delta = gpuBegin - handOff;
+            // A lower gap than any before is believed once three frames agree on it: a stray one
+            // (a timing that belongs to another frame, around a load) would otherwise stand for good.
+            constexpr double kAgree = 0.5;
+            if( !m_gpuClockKnown )
+            {
+                m_gpuClockDelta = delta;
+                m_gpuClockKnown = true;
+                m_gpuClockCandidateCount = 0;
+            }
+            else if( delta < m_gpuClockDelta - kAgree )
+            {
+                if( m_gpuClockCandidateCount > 0 && std::abs( delta - m_gpuClockCandidate ) <= kAgree )
+                {
+                    m_gpuClockCandidate = std::min( m_gpuClockCandidate, delta );
+                    if( ++m_gpuClockCandidateCount >= 3 )
+                    {
+                        m_gpuClockDelta = m_gpuClockCandidate;
+                        m_gpuClockCandidateCount = 0;
+                    }
+                }
+                else if( m_gpuClockCandidateCount == 0 || delta > m_gpuClockCandidate )
+                {
+                    // The nearest of the new lows starts the count: a real floor repeats.
+                    m_gpuClockCandidate = delta;
+                    m_gpuClockCandidateCount = 1;
+                }
+            }
+            else if( delta < m_gpuClockDelta )
+            {
+                m_gpuClockDelta = delta;
+            }
+            out.PipelineQueueMilliseconds = std::max( 0.0, delta - m_gpuClockDelta );
+            out.SimToGpuDoneMilliseconds = ( handOff - start ) + out.PipelineQueueMilliseconds + ( gpuEnd - gpuBegin );
+        }
+    }
     out.DrawCalls = stats->numDraw;
     out.Triangles = stats->numPrims[bgfx::Topology::TriList] + stats->numPrims[bgfx::Topology::TriStrip];
     out.GpuMemoryUsed = stats->gpuMemoryUsed;
@@ -4177,6 +4297,94 @@ void BGFXRenderer::SetVSyncEnabled( bool enabled )
 }
 
 
+void BGFXRenderer::MarkFrameStart()
+{
+    // m_currentFrame is the number bgfx::frame() returned for the frame just handed over, so the
+    // frame starting now is the next one.
+    const uint32_t frame = m_currentFrame + 1;
+    const uint32_t slot = frame % kFrameHistory;
+    m_frameNumbers[slot] = frame;
+    m_frameStartTicks[slot] = bx::getHPCounter();
+    m_frameHandOffTicks[slot] = 0;
+}
+
+
+uint32_t BGFXRenderer::SubmitFrame()
+{
+    const uint32_t slot = ( m_currentFrame + 1 ) % kFrameHistory;
+    const int64_t handOff = bx::getHPCounter();
+    if( m_frameNumbers[slot] == m_currentFrame + 1 )
+    {
+        m_frameHandOffTicks[slot] = handOff;
+    }
+    if( m_threaded )
+    {
+        const uint32_t frame = bgfx::frame();
+        m_frameReturnTicks = bx::getHPCounter();
+        return frame;
+    }
+    // Single-threaded, the backend runs inside bgfx::frame(): what the call took beyond the CPU
+    // time it used is time blocked on the GPU or the display.
+    const int64_t cpuStart = Profiling::ThreadCpuNanoseconds();
+    const uint32_t frame = bgfx::frame();
+    m_frameReturnTicks = bx::getHPCounter();
+    const int64_t cpuEnd = Profiling::ThreadCpuNanoseconds();
+    if( cpuStart >= 0 && cpuEnd >= cpuStart )
+    {
+        const double wall = double( m_frameReturnTicks - handOff ) * 1000.0 / double( bx::getHPFrequency() );
+        m_frameCpuMilliseconds = double( cpuEnd - cpuStart ) / 1e6;
+        m_frameBlockedMilliseconds = std::max( 0.0, wall - m_frameCpuMilliseconds );
+    }
+    else
+    {
+        m_frameBlockedMilliseconds = -1.0;
+        m_frameCpuMilliseconds = -1.0;
+    }
+    return frame;
+}
+
+
+bool BGFXRenderer::IsLowLatencySupported() const
+{
+    const bgfx::Caps* caps = bgfx::getCaps();
+    return caps && ( caps->supported & BGFX_CAPS_LOW_LATENCY ) != 0;
+}
+
+
+LowLatencyMode BGFXRenderer::GetLowLatencyMode() const
+{
+    if( ( m_resetFlags & BGFX_RESET_LOW_LATENCY_BOOST ) != 0 )
+    {
+        return LowLatencyMode::Boost;
+    }
+    return ( m_resetFlags & BGFX_RESET_LOW_LATENCY_ON ) != 0 ? LowLatencyMode::On : LowLatencyMode::Off;
+}
+
+
+void BGFXRenderer::SetLowLatencyMode( LowLatencyMode InMode )
+{
+    // bgfx ignores the flags (with a warning) where the driver has no such mode: don't set them.
+    if( !IsLowLatencySupported() )
+    {
+        InMode = LowLatencyMode::Off;
+    }
+    if( GetLowLatencyMode() == InMode )
+    {
+        return;
+    }
+    m_resetFlags &= ~BGFX_RESET_LOW_LATENCY_MASK;
+    if( InMode == LowLatencyMode::On )
+    {
+        m_resetFlags |= BGFX_RESET_LOW_LATENCY_ON;
+    }
+    else if( InMode == LowLatencyMode::Boost )
+    {
+        m_resetFlags |= BGFX_RESET_LOW_LATENCY_BOOST;
+    }
+    NeedsReset = true;
+}
+
+
 void BGFXRenderer::RequestScreenshot( const std::string& filePath )
 {
     bgfx::requestScreenShot( BGFX_INVALID_HANDLE, filePath.c_str() );
@@ -4196,9 +4404,19 @@ bool BGFXRenderer::IsRenderDocLoaded() const
 void BGFXRenderer::CaptureRenderDocFrame()
 {
 #if USING( ME_ENABLE_RENDERDOC )
-    if( RenderDoc )
+    if( RenderDoc && RenderDoc->IsLoaded() )
     {
         RenderDoc->Capture();
+    }
+    else
+    {
+        // RenderDoc is opt-in (it hooks every graphics call): say how to get it, once.
+        static bool s_hinted = false;
+        if( !s_hinted )
+        {
+            s_hinted = true;
+            CLog::Log( CLog::LogType::Info, "[RenderDoc] Not loaded, so nothing was captured. Start with --renderdoc (or ME_RENDERDOC=1) to capture frames." );
+        }
     }
 #endif
 }

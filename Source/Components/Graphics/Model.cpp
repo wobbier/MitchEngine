@@ -282,6 +282,8 @@ void Model::AddCompactNode( const Moonlight::Node& InNode, int InParent, const s
     node.Source = &InNode;
     node.ParentIndex = InParent;
     node.Pose = std::make_unique<Transform>( InNode.Name );
+    node.Pose->SetDirtySignal( &m_poseDirty );
+    m_poseDirty.store( true, std::memory_order_relaxed );
     node.Pose->SetPosition( InNode.Position );
     node.Pose->SetRotation( InNode.Rotation );
     node.Pose->SetScale( InNode.Scale );
@@ -318,6 +320,7 @@ void Model::AddCompactNode( const Moonlight::Node& InNode, int InParent, const s
         {
             part.Renderer->Deserialize( m_savedParts[part.Path] );
         }
+        CachePartFlags( part );
         part.Renderer->BindModelMesh( mesh );
         if( InNode.IsFlipped && part.Renderer->MeshMaterial->FaceMode != Moonlight::RenderFaceMode::Both )
             part.Renderer->MeshMaterial->SetFaceMode( Moonlight::RenderFaceMode::Back );
@@ -348,14 +351,22 @@ Matrix4 Model::GetNodeWorld( int InIndex ) const
 
 void Model::UpdatePoseMatrices()
 {
+    // Cleared first: a pose written while these resolve sets it again, and is resolved next time.
+    m_poseDirty.store( false, std::memory_order_relaxed );
     for( const auto& node : m_nodes ) node.Pose->GetLocalToWorldMatrix();
 }
 
 
 bool Model::IsPoseClean() const
 {
-    for( const auto& node : m_nodes ) if( node.Pose->IsDirty() ) return false;
-    return true;
+    return !m_poseDirty.load( std::memory_order_relaxed );
+}
+
+
+void Model::CachePartFlags( RenderPart& InPart ) const
+{
+    auto saved = m_savedParts.find( InPart.Path );
+    InPart.UseOwnerMesh = saved != m_savedParts.end() && saved->value( "UseOwnerMesh", false );
 }
 
 
@@ -421,7 +432,14 @@ void Model::UpdateExposedNodes( World& InWorld )
 {
     // Pool walks, not world walks: this runs several times a frame (AnimationCore), and a scene
     // of thousands of entities with no models paid for visiting every one of them.
-    InWorld.EachOwner<Model>( []( Entity&, Model& model ) { model.m_exposed.clear(); model.m_externalParts.clear(); model.UpdatePoseMatrices(); } );
+    // A model with nothing exposed and no pose written since the last pass is three flag reads: a
+    // forest of thousands of static models used to pay for a walk over every node of each, three
+    // times a frame.
+    InWorld.EachOwner<Model>( []( Entity&, Model& model ) {
+        if( !model.m_exposed.empty() ) model.m_exposed.clear();
+        if( !model.m_externalParts.empty() ) model.m_externalParts.clear();
+        if( !model.IsPoseClean() ) model.UpdatePoseMatrices();
+    } );
     InWorld.EachOwner<ModelNode>( []( Entity& entity, ModelNode& attachment ) {
         Transform* entityTransform = entity.TryGetComponent<Transform>();
         if( !entityTransform ) return;
@@ -440,9 +458,14 @@ void Model::UpdateExposedNodes( World& InWorld )
 
 bool Model::IsPartExternal( const RenderPart& InPart ) const
 {
-    auto external = m_externalParts.find( InPart.Path );
-    if( external != m_externalParts.end() && external->second && external->second->HasComponent<Mesh>() ) return true;
-    return m_savedParts.contains( InPart.Path ) && m_savedParts[InPart.Path].value( "UseOwnerMesh", false ) && Parent->HasComponent<Mesh>();
+    // Called per part per frame from the render gather's workers: no string lookups unless the
+    // model really has attachments (a hash of the part path), and the saved flag is cached.
+    if( !m_externalParts.empty() )
+    {
+        auto external = m_externalParts.find( InPart.Path );
+        if( external != m_externalParts.end() && external->second && external->second->HasComponent<Mesh>() ) return true;
+    }
+    return InPart.UseOwnerMesh && Parent->HasComponent<Mesh>();
 }
 
 AABB Model::GetWorldBounds( int InNode ) const
@@ -483,10 +506,14 @@ void Model::OnDeserialize( const json& In )
     m_savedParts = In.value( "Parts", json::object() );
     m_savedNodes = In.value( "Nodes", json::object() );
     // Component undo also restores material overrides on an already-loaded instance.
-    for( auto& part : m_parts ) if( m_savedParts.contains( part.Path ) )
+    for( auto& part : m_parts )
     {
-        part.Renderer->Deserialize( m_savedParts[part.Path] );
-        part.Renderer->BindModelMesh( part.Renderer->MeshReferece );
+        CachePartFlags( part );
+        if( m_savedParts.contains( part.Path ) )
+        {
+            part.Renderer->Deserialize( m_savedParts[part.Path] );
+            part.Renderer->BindModelMesh( part.Renderer->MeshReferece );
+        }
     }
 }
 
@@ -530,6 +557,7 @@ bool Model::CompactHierarchy()
                     generated[meshEntity->GetGUID()] = { meshEntity, index };
                 }
                 m_savedParts[part.Path] = saved;
+                CachePartFlags( part );
                 part.Renderer->Deserialize( saved );
                 part.Renderer->BindModelMesh( old->MeshReferece );
                 meshPaths[meshEntity->GetGUID()] = part.Path;

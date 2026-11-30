@@ -44,6 +44,23 @@ struct RendererCreationSettings
     bool InitAssets = true;
     // The backend; Count keeps the platform's own. Noop: headless (dedicated servers, no window).
     bgfx::RendererType::Enum Type = bgfx::RendererType::Count;
+    // bgfx's backend on a render thread (RenderThread.h): bgfx::frame() hands the frame over and
+    // the calling thread starts the next one while it is issued and presented. Ignored (single
+    // threaded) for Noop and on macOS, where the backend needs the window's thread.
+    bool Threaded = false;
+    // How many frames the CPU may run ahead of the GPU, 1 to 3 (bgfx's swap chain frame latency).
+    // When the GPU is the limit every frame of it is a frame of input-to-screen latency. 0: the
+    // engine's default, kDefaultMaxFrameLatency.
+    uint8_t MaxFrameLatency = 0;
+};
+
+// The driver's low latency mode (NVIDIA Reflex, through bgfx): the simulation starts just in time
+// for the GPU instead of queueing frames behind it. Boost also keeps the GPU's clocks up.
+enum class LowLatencyMode : uint8_t
+{
+    Off = 0,
+    On,
+    Boost
 };
 
 enum class ViewportMode : uint8_t
@@ -285,6 +302,21 @@ public:
     // Supported and not turned off by the Compute feature cap. Every compute user needs a non-compute
     // fallback for when this is false.
     bool IsComputeActive() const { return FeatureCaps.Compute && IsComputeSupported(); }
+
+    // bgfx keeps 3 frames in flight by default; 2 still lets the backend record a frame while the
+    // GPU draws the one before, so it costs no frame rate and takes a frame off the latency.
+    static constexpr uint8_t kDefaultMaxFrameLatency = 2;
+    // Whether the backend runs on the render thread, and the frame latency bgfx was created with.
+    bool IsThreaded() const { return m_threaded; }
+    // The engine calls this where a frame's simulation starts (after any pacing sleep, before
+    // input is read): the start the latency statistics count from.
+    void MarkFrameStart();
+    uint8_t GetMaxFrameLatency() const { return m_maxFrameLatency; }
+    // The driver's low latency mode. Supported: the backend and driver have it (NVIDIA, on
+    // Direct3D 11/12 and Vulkan on Windows). Setting it where it isn't supported does nothing.
+    bool IsLowLatencySupported() const;
+    LowLatencyMode GetLowLatencyMode() const;
+    void SetLowLatencyMode( LowLatencyMode InMode );
 
     // Captures the backbuffer at the end of the current frame and writes it as a PNG.
     void RequestScreenshot( const std::string& filePath );
@@ -713,6 +745,30 @@ private:
     // The Noop backend (headless servers): frames only advance bgfx, nothing is prepared (ME-286).
     bool m_drawsNothing = false;
     uint32_t m_currentFrame = 0;
+    // The backend runs on Moonlight::RenderThread (RendererCreationSettings::Threaded).
+    bool m_threaded = false;
+    uint8_t m_maxFrameLatency = kDefaultMaxFrameLatency;
+    // bgfx::frame() with the frame's hand-off time noted and, single-threaded, how long the call
+    // sat blocked (the pacer's BackendBlocked). Every frame goes through here.
+    uint32_t SubmitFrame();
+    // When each recent frame's simulation started and when it was handed to bgfx, by bgfx frame
+    // number: GatherFrameStats turns the frame the GPU last reported into measured latencies.
+    static constexpr uint32_t kFrameHistory = 32;
+    int64_t m_frameStartTicks[kFrameHistory] = {};
+    int64_t m_frameHandOffTicks[kFrameHistory] = {};
+    uint32_t m_frameNumbers[kFrameHistory] = {};
+    uint32_t m_lastGpuFrame = UINT32_MAX;
+    // GPU timestamps minus CPU time, at its smallest: the frame that went straight through.
+    double m_gpuClockDelta = 0.0;
+    bool m_gpuClockKnown = false;
+    double m_gpuClockCandidate = 0.0;
+    uint32_t m_gpuClockCandidateCount = 0;
+    // Single-threaded: how long the last bgfx::frame() call was blocked, and the CPU time it used
+    // (-1: can't be measured).
+    double m_frameBlockedMilliseconds = -1.0;
+    double m_frameCpuMilliseconds = -1.0;
+    // When the last bgfx::frame() returned.
+    int64_t m_frameReturnTicks = 0;
 
 #if USING( ME_ENABLE_RENDERDOC )
     RenderDocManager* RenderDoc = nullptr;

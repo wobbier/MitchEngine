@@ -16,10 +16,26 @@ namespace Moonlight
         }
         const bgfx::ViewId id = static_cast<bgfx::ViewId>( m_next++ );
         bgfx::resetView( id );
+        if( !bgfx::isValid( m_offscreen ) )
+        {
+            m_offscreen = bgfx::createFrameBuffer( 1, 1, bgfx::TextureFormat::RGBA8 );
+            bgfx::setName( m_offscreen, "View Default Target" );
+        }
+        bgfx::setViewFrameBuffer( id, m_offscreen );
         bgfx::setViewName( id, InName );
         if( m_names.size() <= id ) m_names.resize( id + 1 );
         m_names[id] = InName;
         return id;
+    }
+
+
+    void ViewAllocator::Destroy()
+    {
+        if( bgfx::isValid( m_offscreen ) )
+        {
+            bgfx::destroy( m_offscreen );
+            m_offscreen = BGFX_INVALID_HANDLE;
+        }
     }
 
 

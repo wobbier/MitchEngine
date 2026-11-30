@@ -454,6 +454,39 @@ void Engine::Init( Game* game )
         settings.WindowType = static_cast<SDLWindow*>( GameWindow )->GetWindowType();
 #endif
         settings.InitialSize = engineConfig.WindowSize;
+        // The render thread (Engine.cfg "RenderThread", --render-thread / --no-render-thread): on
+        // for games, where the frame is then the longer of the game's work and the backend's, not
+        // their sum. The editor keeps to one thread unless asked: its viewport windows and
+        // picking were written against that.
+        {
+            const json& configRoot = engineConfig.Root;
+#if USING( ME_EDITOR )
+            bool threaded = false;
+#else
+            bool threaded = true;
+#endif
+            if( configRoot.contains( "RenderThread" ) && configRoot["RenderThread"].is_boolean() )
+            {
+                threaded = configRoot["RenderThread"].get<bool>();
+            }
+            if( CommandLine::Has( "--render-thread" ) )
+            {
+                threaded = true;
+            }
+            if( CommandLine::Has( "--no-render-thread" ) )
+            {
+                threaded = false;
+            }
+            settings.Threaded = threaded;
+            // Frames queued ahead of the GPU (Engine.cfg "MaxFrameLatency", --max-frame-latency): 1 to 3.
+            int frameLatency = 0;
+            if( configRoot.contains( "MaxFrameLatency" ) && configRoot["MaxFrameLatency"].is_number() )
+            {
+                frameLatency = configRoot["MaxFrameLatency"].get<int>();
+            }
+            frameLatency = CommandLine::GetInt( "--max-frame-latency", frameLatency );
+            settings.MaxFrameLatency = static_cast<uint8_t>( std::clamp( frameLatency, 0, 3 ) );
+        }
         NewRenderer->Create( settings );
         NewRenderer->EnableUIComposite = !CommandLine::Has( "--no-ui" );
         // The project's target hardware: budgets, and its feature caps when enforced.
@@ -537,8 +570,13 @@ void Engine::Init( Game* game )
 
     InitGame();
     // The player's settings (quality, volumes, rebinds, language), once the action map is loaded.
+    // The pacer before the settings, which may change its mode. A threaded renderer always gets
+    // at least the hand-off: without it a frame the main thread finishes early queues in front of
+    // the render thread, a frame of latency a single-threaded renderer doesn't have.
+    ApplyPlayerLowLatency( "Off" );
     PlayerSettings::Get().Init( { &m_input.GetActions(), AudioThread, RmlUi, &HardwareBudget::Get(),
-        [this]( bool InVSync, float InMaxFrameRate ) { ApplyPlayerFrameLimits( InVSync, InMaxFrameRate ); } } );
+        [this]( bool InVSync, float InMaxFrameRate ) { ApplyPlayerFrameLimits( InVSync, InMaxFrameRate ); },
+        [this]( const std::string& InMode ) { ApplyPlayerLowLatency( InMode ); } } );
 
     ResizeFunc( engineConfig.WindowSize );
 
@@ -690,6 +728,14 @@ void Engine::Run()
     {
         OPTICK_FRAME( "MainLoop" );
         const auto frameStartTime = std::chrono::steady_clock::now();
+        // Start this frame just in time for the GPU (FramePacer.h): the sleep comes before the
+        // window's messages and input are read, so the frame is made from input that much newer.
+        {
+            OPTICK_EVENT( "Frame Pacing", Optick::Category::Wait );
+            m_framePacer.Wait();
+        }
+        // Where this frame's simulation starts, for the renderer's latency statistics.
+        NewRenderer->MarkFrameStart();
 #if USING( ME_BASIC_PROFILER )
         FrameProfile::GetInstance().Start();
 #endif
@@ -1165,6 +1211,29 @@ void Engine::Run()
                     ME_STAT_SCOPE( "Render Submit" );
                     NewRenderer->Render( EditorCamera, m_frameRenderSettings );
                 }
+                {
+                    // What this frame waited for decides when the next one starts.
+                    FrameStats::RenderStats& renderStats = FrameStats::Get().GetRenderStats();
+                    FramePacer::Input pacing;
+                    pacing.Threaded = NewRenderer->IsThreaded();
+                    pacing.SubmitAge = renderStats.SubmitAgeMilliseconds;
+                    pacing.Work = renderStats.FrameWorkMilliseconds;
+                    pacing.Gpu = renderStats.GpuMilliseconds;
+                    pacing.BackendCpu = renderStats.BackendCpuMilliseconds;
+                    pacing.BackendBlocked = renderStats.BackendBlockedMilliseconds;
+                    pacing.VSync = NewRenderer->IsVSyncEnabled();
+                    m_framePacer.Update( pacing );
+                    renderStats.PacingDelayMilliseconds = m_framePacer.GetSleptMilliseconds();
+                    // --frame-pacing-ab N: the pacer off and on in turns of N frames, starting off, so
+                    // one run's frame log holds both (its latency columns only compare within a run).
+                    static const int s_pacingTurn = CommandLine::GetInt( "--frame-pacing-ab", 0 );
+                    if( s_pacingTurn > 0 )
+                    {
+                        static const FramePacer::Mode s_pacedMode = m_framePacer.GetMode();
+                        static int s_pacingFrame = 0;
+                        m_framePacer.SetMode( ( s_pacingFrame++ / s_pacingTurn ) % 2 == 0 ? FramePacer::Mode::Off : s_pacedMode );
+                    }
+                }
                 ME_FRAMEPROFILE_STOP( "Render" );
                 DebugDraw::EndFrame( updateContext.GetUnscaledDeltaTime() );
                 m_game->PostRender();
@@ -1391,6 +1460,12 @@ void Engine::LogThreadInventory()
     uint32_t total = 1 + workers + background + loaders;
     std::string line = "Threads: main 1, job workers " + std::to_string( workers ) + ", background " + std::to_string( background )
         + ", resource loaders " + std::to_string( loaders );
+    if( NewRenderer && NewRenderer->IsThreaded() )
+    {
+        // Moonlight::RenderThread: bgfx's backend (graphics API calls and the present).
+        total += 1;
+        line += ", render thread 1";
+    }
 #if USING( ME_TOOLS )
     const uint32_t reimport = ResourceCache::GetPoolThreadCount();
     total += reimport + 1;
@@ -1482,6 +1557,34 @@ void Engine::ApplyPlayerFrameLimits( bool InVSync, float InMaxFrameRate )
         SetMaxFrameRate( InMaxFrameRate > 0.f ? InMaxFrameRate : m_configuredMaxFrameRate );
     }
 #endif
+}
+
+
+void Engine::ApplyPlayerLowLatency( const std::string& InMode )
+{
+    const bool boost = InMode == "Boost";
+    const bool on = boost || InMode == "On";
+    FramePacer::Mode mode = FramePacer::Mode::Off;
+#if !USING( ME_EDITOR ) && !USING( ME_HEADLESS )
+    // The editor draws its own windows around the game's frame and a server draws nothing:
+    // neither is paced unless a run asks for it below.
+    mode = on ? FramePacer::Mode::Full : ( NewRenderer && NewRenderer->IsThreaded() ? FramePacer::Mode::HandOff : FramePacer::Mode::Off );
+#endif
+    // --frame-pacing off | handoff | full: this run's mode, whatever the settings say (A/B runs).
+    if( CommandLine::Has( "--frame-pacing" ) )
+    {
+        const std::string asked = CommandLine::GetString( "--frame-pacing" );
+        if( asked == "off" ) mode = FramePacer::Mode::Off;
+        else if( asked == "handoff" ) mode = FramePacer::Mode::HandOff;
+        else if( asked == "full" ) mode = FramePacer::Mode::Full;
+        else BRUH( "--frame-pacing: expected off, handoff or full" );
+    }
+    m_framePacer.SetMode( mode );
+    if( NewRenderer )
+    {
+        // The driver's own mode (NVIDIA Reflex), where the backend has it.
+        NewRenderer->SetLowLatencyMode( boost ? LowLatencyMode::Boost : ( on ? LowLatencyMode::On : LowLatencyMode::Off ) );
+    }
 }
 
 

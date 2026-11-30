@@ -65,8 +65,15 @@ namespace Moonlight
     public:
         void Reset() { m_next = RenderView::DynamicFirst; m_exhausted = false; }
 
-        // Returns UINT16_MAX when the band is exhausted (the pass should be skipped).
+        // Returns UINT16_MAX when the band is exhausted (the pass should be skipped). A new view
+        // targets a 1x1 offscreen buffer until its pass sets its own target: a view with no frame
+        // buffer is the back buffer to bgfx, and a compute-only view (which never sets one) would
+        // make the backend acquire the swap chain image where that view runs. That blocks on the
+        // frame before, so everything after it in the frame would stop overlapping the GPU. Passes
+        // that mean the back buffer say so (bgfx::setViewFrameBuffer with BGFX_INVALID_HANDLE).
         bgfx::ViewId Allocate( const char* InName );
+        // Releases the offscreen buffer (before bgfx shuts down).
+        void Destroy();
 
         uint32_t GetUsedCount() const { return m_next - RenderView::DynamicFirst; }
         bool IsExhausted() const { return m_exhausted; }
@@ -77,5 +84,6 @@ namespace Moonlight
         uint32_t m_next = RenderView::DynamicFirst;
         bool m_exhausted = false;
         std::vector<std::string> m_names;
+        bgfx::FrameBufferHandle m_offscreen = BGFX_INVALID_HANDLE;
     };
 }

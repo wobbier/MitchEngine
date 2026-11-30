@@ -4,6 +4,7 @@
 #include "ECS/ComponentDetail.h"
 
 #include "Math/Matrix4.h"
+#include <atomic>
 #include <vector>
 
 enum class TransformSpace : uint8_t
@@ -108,6 +109,11 @@ public:
     // Resolves every dirty world matrix in the world (main thread). Call before jobs read matrices.
     static void UpdateAll( class World& InWorld );
 
+    // A flag set to true whenever this transform goes from clean to dirty, for an owner of
+    // transforms outside the World (a model's node poses) that would otherwise have to poll each
+    // of them. The owner clears it; the flag must outlive the transform. Null stops the signal.
+    void SetDirtySignal( std::atomic<bool>* InSignal ) { m_dirtySignal = InSignal; }
+
     // The entity's name (stored on the entity; kept here for convenience).
     const std::string& GetName() const;
     void SetName( const std::string& name );
@@ -130,6 +136,7 @@ private:
 
     Transform* m_parent = nullptr;
     std::vector<Transform*> m_children;
+    std::atomic<bool>* m_dirtySignal = nullptr;
 
     // Name given to the constructor before the owning entity is known.
     std::string m_pendingName;

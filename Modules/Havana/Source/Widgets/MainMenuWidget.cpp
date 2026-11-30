@@ -264,10 +264,13 @@ void MainMenuWidget::Render()
                     ImGui::TextUnformatted( "Install RenderDoc to C:/Program Files/RenderDoc," );
                     ImGui::TextUnformatted( "then regenerate the solution (it enables DEFINE_ME_RENDERDOC)." );
 #else
-                    ImGui::TextUnformatted( "librenderdoc.so wasn't found (or --no-renderdoc was passed)." );
                     ImGui::TextUnformatted( "Install RenderDoc or set ME_RENDERDOC_LIB to its path." );
                     ImGui::TextUnformatted( "Needs X11: RenderDoc can't capture Wayland windows." );
 #endif
+                    // Opt-in on every platform: once loaded it wraps every graphics call.
+                    ImGui::Separator();
+                    ImGui::TextUnformatted( "RenderDoc loads only when asked, since it slows every frame:" );
+                    ImGui::TextUnformatted( "start with --renderdoc (or ME_RENDERDOC=1), or launch from qrenderdoc." );
                 }
                 ImGui::Separator();
                 if( ImGui::MenuItem( "RenderDoc Website" ) )

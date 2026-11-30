@@ -7,6 +7,7 @@
 #include "Pointers.h"
 #include "Scene/Node.h"
 #include "ECS/EntityHandle.h"
+#include <atomic>
 #include <memory>
 #include <unordered_map>
 #include "Math/Bounds.h"
@@ -62,6 +63,9 @@ public:
         int NodeIndex = -1;
         Matrix4 Local;
         std::unique_ptr<Mesh> Renderer;
+        // The saved part says the owner entity's own Mesh draws it (a converted scene). Read from
+        // the saved parts once (CachePartFlags), so IsPartExternal is a flag test every frame.
+        bool UseOwnerMesh = false;
     };
     const std::vector<InstanceNode>& GetNodes() const { return m_nodes; }
     std::vector<RenderPart>& GetRenderParts() { return m_parts; }
@@ -76,7 +80,8 @@ public:
     static void CaptureExposedEdits( World& InWorld );
     static void UpdateExposedNodes( World& InWorld );
     void UpdatePoseMatrices();
-    // No node pose waits on a matrix update: the part worlds are as last read (read-only).
+    // No node pose waits on a matrix update: the part worlds are as last read (read-only). True
+    // from UpdatePoseMatrices until a node pose is next written (Transform::SetDirtySignal).
     bool IsPoseClean() const;
     EntityHandle GetNodeEntity( int InIndex ) const;
     AABB GetWorldBounds( int InNode = -1 ) const;
@@ -99,6 +104,10 @@ private:
     std::unordered_map<std::string, EntityHandle> m_externalParts;
     json m_savedParts = json::object();
     json m_savedNodes = json::object();
+    // Set by the node poses when one is written, cleared by UpdatePoseMatrices: a model at rest
+    // costs one flag read per pass instead of a walk over its (separately allocated) nodes.
+    std::atomic<bool> m_poseDirty{ true };
+    void CachePartFlags( RenderPart& InPart ) const;
     void Expand();
     void BuildCompact();
     void AddCompactNode( const Moonlight::Node& InNode, int InParent, const std::string& InPath );

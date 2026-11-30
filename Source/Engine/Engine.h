@@ -18,6 +18,7 @@
 #endif
 #include "Core/FrameRenderData.h"
 #include "AutomationRunner.h"
+#include "FramePacer.h"
 #include "NetLaunch.h"
 #include "ControlChannel.h"
 #include "KillcamPlayer.h"
@@ -139,6 +140,10 @@ public:
     // The player's Graphics.VSync and Graphics.MaxFrameRate (PlayerSettings), in game builds: a
     // cap of 0 restores the project's (Engine.cfg MaxFrameRate); --max-fps keeps its cap.
     void ApplyPlayerFrameLimits( bool InVSync, float InMaxFrameRate );
+    // The player's Graphics.LowLatency ("Off", "On", "Boost"): the frame pacer's mode and, where
+    // the driver has one, its low latency mode. --frame-pacing overrides the pacer's for a run.
+    void ApplyPlayerLowLatency( const std::string& InMode );
+    FramePacer& GetFramePacer() { return m_framePacer; }
     float GetMaxFrameRate() const { return m_maxFrameRate; }
     // PLAY-9: crash reports an earlier session left (found at start-up, then marked seen), oldest
     // first: what a game's upload hook would send.
@@ -203,6 +208,8 @@ public:
 
 private:
     AutomationRunner m_automation;
+    // Starts each frame just in time for the GPU (FramePacer.h).
+    FramePacer m_framePacer;
     NetLaunch m_netLaunch;
     // --control-stdin (NET-7): console lines from the process that started this one (the editor's PIE).
     ControlChannel m_control;

@@ -59,6 +59,8 @@ bool AutomationRunner::OnFrameEnd( BGFXRenderer& renderer, double frameMilliseco
     }
 
     ++m_frameIndex;
+    m_rendererThreaded = renderer.IsThreaded();
+    m_maxFrameLatency = renderer.GetMaxFrameLatency();
     // PLAY-9: --crash-test crashes once the first frames are up (window, renderer, .NET).
     if( m_frameIndex == 2 && CommandLine::Has( "--crash-test" ) )
     {
@@ -97,13 +99,22 @@ bool AutomationRunner::OnFrameEnd( BGFXRenderer& renderer, double frameMilliseco
         m_frameTimes.push_back( frameMilliseconds );
         AccumulateJobStats( FrameStats::Get().GetJobStats(), frameMilliseconds );
         m_textureCameraRenders += FrameStats::Get().GetRenderStats().TextureCameras;
+        m_waitRenderTotal += FrameStats::Get().GetRenderStats().WaitRenderMilliseconds;
+        m_renderThreadTotal += FrameStats::Get().GetRenderStats().RenderThreadMilliseconds;
+        m_gpuTotal += FrameStats::Get().GetRenderStats().GpuMilliseconds;
+        m_gpuDoneTotal += FrameStats::Get().GetRenderStats().SimToGpuDoneMilliseconds;
+        m_pipelineQueueTotal += FrameStats::Get().GetRenderStats().PipelineQueueMilliseconds;
+        m_backendBlockedTotal += std::max( 0.0, FrameStats::Get().GetRenderStats().BackendBlockedMilliseconds );
+        m_pacingDelayTotal += FrameStats::Get().GetRenderStats().PacingDelayMilliseconds;
         if( !m_frameLogPath.empty() )
         {
             // The renderer's numbers are the frame bgfx just finished (GPU times a frame or two older).
             const FrameStats::RenderStats& render = FrameStats::Get().GetRenderStats();
-            char line[160];
-            std::snprintf( line, sizeof( line ), "%llu,%.3f,%.3f,%.3f,%u,%llu,", static_cast<unsigned long long>( m_frameIndex ), frameMilliseconds,
-                render.GpuMilliseconds, render.RenderThreadMilliseconds, render.DrawCalls, static_cast<unsigned long long>( render.Triangles ) );
+            char line[320];
+            std::snprintf( line, sizeof( line ), "%llu,%.3f,%.3f,%.3f,%u,%llu,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,", static_cast<unsigned long long>( m_frameIndex ), frameMilliseconds,
+                render.GpuMilliseconds, render.RenderThreadMilliseconds, render.DrawCalls, static_cast<unsigned long long>( render.Triangles ),
+                render.WaitRenderMilliseconds, render.WaitSubmitMilliseconds, render.BackendBlockedMilliseconds, render.PacingDelayMilliseconds, render.PipelineQueueMilliseconds, render.SimToGpuDoneMilliseconds,
+                render.FrameStartClockMilliseconds, render.FrameReturnClockMilliseconds, render.SubmitEndClockMilliseconds );
             std::string text = line;
             for( const FrameStats::GpuView& view : render.Views )
             {
@@ -172,7 +183,7 @@ void AutomationRunner::Shutdown()
 void AutomationRunner::WriteFrameLog() const
 {
     std::ofstream out( m_frameLogPath );
-    out << "frame,frame_ms,gpu_ms,submit_ms,draws,triangles,views(name=cpu_ms/gpu_ms)\n";
+    out << "frame,frame_ms,gpu_ms,submit_ms,draws,triangles,wait_render_ms,wait_submit_ms,backend_blocked_ms,pacing_delay_ms,pipeline_queue_ms,sim_to_gpu_done_ms,frame_start_clock_ms,frame_return_clock_ms,submit_end_clock_ms,views(name=cpu_ms/gpu_ms)\n";
     for( const std::string& line : m_frameLog )
     {
         out << line << "\n";
@@ -251,6 +262,19 @@ void AutomationRunner::WritePerfReport() const
     report["DroppedParticles"] = render.DroppedParticles;
     // Render texture camera renders over the measured frames (feeds skip off-turn and unseen frames).
     report["TextureCameraRenders"] = m_textureCameraRenders;
+    // The renderer over the measured frames: GPU time, the backend's time (the render thread's
+    // when threaded, else inside the frame), the main thread's wait for the render thread, and
+    // the time the backend sat blocked on the GPU, the pacer's delay, and the measured latency
+    // (see FrameStats::RenderStats for what each one means and leaves out).
+    if( !m_frameTimes.empty() )
+    {
+        const double frames = static_cast<double>( m_frameTimes.size() );
+        report["Renderer"] = { { "Threaded", m_rendererThreaded }, { "MaxFrameLatency", m_maxFrameLatency },
+            { "GpuMs", m_gpuTotal / frames }, { "BackendMs", m_renderThreadTotal / frames },
+            { "WaitRenderMs", m_waitRenderTotal / frames }, { "BackendBlockedMs", m_backendBlockedTotal / frames },
+            { "PacingDelayMs", m_pacingDelayTotal / frames }, { "PipelineQueueMs", m_pipelineQueueTotal / frames },
+            { "SimToGpuDoneMs", m_gpuDoneTotal / frames } };
+    }
     json views = json::array();
     for( const FrameStats::GpuView& view : render.Views )
     {

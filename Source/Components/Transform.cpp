@@ -471,6 +471,10 @@ void Transform::MarkDirty()
     }
     m_isWorldDirty = true;
     s_anyTransformDirty.store( true, std::memory_order_relaxed );
+    if( m_dirtySignal )
+    {
+        m_dirtySignal->store( true, std::memory_order_relaxed );
+    }
     for( Transform* child : m_children )
     {
         child->MarkDirty();

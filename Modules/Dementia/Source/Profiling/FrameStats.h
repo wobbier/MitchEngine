@@ -41,6 +41,42 @@ public:
     {
         double GpuMilliseconds = 0.0;
         double RenderThreadMilliseconds = 0.0;
+        // What the frame pacer reads (Engine/FramePacer.h), all for a recent frame:
+        // - WaitRender: threaded, how long bgfx::frame() waited for the render thread to finish
+        //   the frame before (the main thread was done early).
+        // - WaitSubmit: threaded, how long the render thread waited for the main thread's frame
+        //   (the main thread was late).
+        // - BackendBlocked: how long the backend sat blocked on the GPU or the display (the swap
+        //   chain image, frames in flight, the present). -1: not measurable on this platform.
+        double WaitRenderMilliseconds = 0.0;
+        double WaitSubmitMilliseconds = 0.0;
+        double BackendBlockedMilliseconds = -1.0;
+        // - BackendCpu: CPU time the backend used for that frame (-1 as above).
+        // - SubmitAge: how long before these statistics were gathered the backend finished
+        //   submitting the newest frame whose end is known (the frame just handed over
+        //   single-threaded, the one before it threaded).
+        // - FrameWork: from the frame's start (BGFXRenderer::MarkFrameStart) to its hand-off.
+        double BackendCpuMilliseconds = -1.0;
+        double SubmitAgeMilliseconds = 0.0;
+        double FrameWorkMilliseconds = 0.0;
+        // Measured latency of the frame the GPU last reported, from the start of its simulation
+        // (BGFXRenderer::MarkFrameStart) to the GPU finishing it, and the part of that it spent
+        // queued between its hand-off (bgfx::frame) and the GPU starting it, over the least any
+        // frame has. GPU timestamps are tied to the CPU clock by that least-queued frame, so both
+        // read low until some frame has gone straight through (a menu, a loading screen), and the
+        // minimum backend time is not in them. 0 until the backend reports GPU frames.
+        double SimToGpuDoneMilliseconds = 0.0;
+        double PipelineQueueMilliseconds = 0.0;
+        // The pacer's delay before this frame's simulation started.
+        double PacingDelayMilliseconds = 0.0;
+        // Absolute times on one clock, in milliseconds, for working out latency bounds from a
+        // frame log: when this frame started, when its bgfx::frame() returned, and when the
+        // backend finished submitting the frame before this one (bgfx's statistics are a frame
+        // behind). The backend can't start a frame's swap chain pass, or its Nth frame after,
+        // before the GPU finished the one it waits on.
+        double FrameStartClockMilliseconds = 0.0;
+        double FrameReturnClockMilliseconds = 0.0;
+        double SubmitEndClockMilliseconds = 0.0;
         uint32_t DrawCalls = 0;
         uint32_t Triangles = 0;
         uint32_t Instances = 0;

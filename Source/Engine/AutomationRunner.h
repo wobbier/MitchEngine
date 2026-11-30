@@ -69,5 +69,15 @@ private:
     FrameStats::JobStats m_jobTotals;
     uint64_t m_jobFrames = 0;
     uint64_t m_textureCameraRenders = 0;
+    // Renderer totals over the measured frames, for the perf report's "Renderer" block.
+    double m_waitRenderTotal = 0.0;
+    double m_renderThreadTotal = 0.0;
+    double m_gpuTotal = 0.0;
+    double m_gpuDoneTotal = 0.0;
+    double m_pipelineQueueTotal = 0.0;
+    double m_backendBlockedTotal = 0.0;
+    double m_pacingDelayTotal = 0.0;
+    bool m_rendererThreaded = false;
+    int m_maxFrameLatency = 0;
     double m_jobFrameMilliseconds = 0.0;
 };

@@ -1,0 +1,236 @@
+#pragma once
+#include "Dementia.h"
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <cstdint>
+#include <thread>
+
+// Starts each frame just in time (the engine's own low latency mode).
+//
+// When the GPU or the display is the limit, a frame the CPU finishes early only waits: in front of
+// the render thread, for a swap chain image, behind the frame the GPU is still drawing. Every
+// millisecond it waits is a millisecond between the input the frame read and the picture on
+// screen. The pacer sleeps at the top of the frame instead, before input is read, so the frame
+// reaches the GPU as the GPU comes free: the frame rate stays what the GPU allows, and the frame
+// is made from input that much newer.
+//
+// How it knows when: the backend's submit of each frame ends at a known time (bgfx reports it),
+// and those times tick at the pipeline's own period. From the last one, the next frame's start is
+//
+//     last submit + periods until this frame's turn + lead - this frame's own work - margin
+//
+// HandOff leads by nothing: the frame arrives as the backend finishes the frame before (what a
+// single-threaded renderer does by construction). Full adds the time the backend would otherwise
+// sit blocked on the GPU: the GPU's time for a frame less the backend's own CPU time. A small
+// feedback term trims the lead until the backend's measured wait on the GPU is the margin.
+//
+// The sleep is anchored on real submit times every frame, so it cannot wind up: a frame that runs
+// long simply starts the next one sooner. Nothing here knows a GPU vendor. Where the driver has
+// its own low latency mode (NVIDIA Reflex, BGFXRenderer::SetLowLatencyMode) it does the same job
+// from inside the driver, and the pacer then finds no wait left to take.
+class FramePacer
+{
+public:
+    enum class Mode : uint8_t
+    {
+        // Never sleeps.
+        Off,
+        // Arrive as the backend finishes the frame before: a threaded renderer then has the
+        // latency a single-threaded one has, with nothing risked.
+        HandOff,
+        // Arrive as the GPU finishes the frame before.
+        Full
+    };
+
+    // One frame's measurements (FrameStats::RenderStats, filled by BGFXRenderer), in milliseconds.
+    struct Input
+    {
+        // The backend runs on a render thread: the statistics are then for the frame before the
+        // one just handed over.
+        bool Threaded = false;
+        // How long ago the backend finished submitting the newest frame the statistics cover.
+        double SubmitAge = 0.0;
+        // From this frame's start (the end of Wait) to its hand-off to the renderer.
+        double Work = 0.0;
+        // The GPU's time for a recent frame (0: not reported).
+        double Gpu = 0.0;
+        // CPU time the backend used for a frame, and how long it sat blocked on the GPU or the
+        // display (-1: can't be measured here; Full then paces as HandOff).
+        double BackendCpu = -1.0;
+        double BackendBlocked = -1.0;
+        // The display's refresh is waited for (a late frame then costs a whole refresh).
+        bool VSync = false;
+    };
+
+    void SetMode( Mode InMode )
+    {
+        if( m_mode != InMode )
+        {
+            m_mode = InMode;
+            Reset();
+        }
+    }
+    Mode GetMode() const { return m_mode; }
+
+    // At the top of a frame, before the window's messages and input are read. Returns the
+    // milliseconds slept.
+    double Wait()
+    {
+        const Clock::time_point now = Clock::now();
+        m_slept = 0.0;
+        if( m_mode != Mode::Off && m_hasTarget && m_target > now )
+        {
+            // Never longer than a few periods, whatever was planned: a plan made from a bad sample
+            // must not stall the game.
+            const Clock::time_point until = std::min( m_target, now + ToDuration( std::min( kMaxSleep, 3.0 * std::max( m_period, 1.0 ) ) ) );
+            // Sleep most of it, then yield to the instant: an OS sleep wakes late by its timer's grain.
+            const Clock::time_point coarse = until - ToDuration( kSleepGrain );
+            if( Clock::now() < coarse )
+            {
+                std::this_thread::sleep_until( coarse );
+            }
+            while( Clock::now() < until )
+            {
+                std::this_thread::yield();
+            }
+            m_slept = ToMilliseconds( Clock::now() - now );
+        }
+        m_hasTarget = false;
+        return m_slept;
+    }
+
+    // After the frame was handed to the renderer and its statistics gathered: plans the next start.
+    void Update( const Input& InInput )
+    {
+        m_hasTarget = false;
+        if( m_mode == Mode::Off )
+        {
+            return;
+        }
+        const Clock::time_point now = Clock::now();
+        if( InInput.Work > kHitch || InInput.SubmitAge > kHitch || InInput.SubmitAge < 0.0 )
+        {
+            // A load or a stall: what was measured says nothing about the next frame.
+            Reset();
+            return;
+        }
+        const Clock::time_point submit = now - ToDuration( InInput.SubmitAge );
+
+        // The pipeline's period: the time between submits, smoothed.
+        if( m_hasSubmit && submit > m_lastSubmit )
+        {
+            const double interval = ToMilliseconds( submit - m_lastSubmit );
+            if( interval < kHitch )
+            {
+                m_period = m_period <= 0.0 ? interval : m_period + ( interval - m_period ) * 0.2;
+            }
+        }
+        m_lastSubmit = submit;
+        m_hasSubmit = true;
+        if( m_period <= 0.0 )
+        {
+            return;
+        }
+
+        // This thread's work per frame, and how uneven it is (slow to forget a long frame): the
+        // margin has to cover the frame that runs long.
+        if( m_work <= 0.0 )
+        {
+            m_work = InInput.Work;
+        }
+        const double deviation = std::abs( InInput.Work - m_work );
+        m_work += ( InInput.Work - m_work ) * 0.15;
+        m_workJitter += ( deviation - m_workJitter ) * ( deviation > m_workJitter ? 0.3 : 0.02 );
+        double margin = kMargin + 2.0 * m_workJitter;
+        if( InInput.VSync )
+        {
+            margin = std::max( margin, kVSyncMargin );
+        }
+
+        // Full: lead by the time the backend would otherwise wait on the GPU.
+        double lead = 0.0;
+        const bool full = m_mode == Mode::Full && InInput.BackendCpu >= 0.0 && InInput.BackendBlocked >= 0.0;
+        if( full )
+        {
+            if( InInput.Gpu > 0.0 )
+            {
+                m_gpu = m_gpu <= 0.0 ? InInput.Gpu : m_gpu + ( InInput.Gpu - m_gpu ) * 0.2;
+            }
+            m_backendCpu = m_backendCpu <= 0.0 ? InInput.BackendCpu : m_backendCpu + ( InInput.BackendCpu - m_backendCpu ) * 0.2;
+            // What prediction leaves over shows as the backend's measured wait: more than the
+            // margin, it arrived early (lead more); none, it arrived late (lead less, and faster:
+            // late costs frame rate, early only latency).
+            const double error = InInput.BackendBlocked - margin;
+            m_trim += error > 0.0 ? std::min( error, 2.0 ) * 0.15 : std::max( error, -2.0 ) * 0.4;
+            // Up to a period and a half over: a display's refresh can hold a frame that long.
+            m_trim = std::clamp( m_trim, -m_period, 1.5 * m_period );
+            lead = std::max( 0.0, m_gpu - m_backendCpu + m_trim );
+        }
+        else
+        {
+            m_trim = 0.0;
+        }
+
+        // Threaded, the newest submit known is the frame before the one just handed over: the
+        // backend finishes that one a period later, and the next frame's turn comes then.
+        const double untilTurn = InInput.Threaded ? m_period : 0.0;
+        m_target = submit + ToDuration( untilTurn + lead - m_work - margin );
+        m_hasTarget = true;
+    }
+
+    double GetSleptMilliseconds() const { return m_slept; }
+    // What the plan is made of, for the profiler and tests.
+    double GetPeriodMilliseconds() const { return m_period; }
+    double GetLeadTrimMilliseconds() const { return m_trim; }
+
+private:
+    using Clock = std::chrono::steady_clock;
+
+    static Clock::duration ToDuration( double InMilliseconds )
+    {
+        return std::chrono::duration_cast<Clock::duration>( std::chrono::duration<double, std::milli>( InMilliseconds ) );
+    }
+
+    static double ToMilliseconds( Clock::duration InDuration )
+    {
+        return std::chrono::duration<double, std::milli>( InDuration ).count();
+    }
+
+    void Reset()
+    {
+        m_hasTarget = false;
+        m_hasSubmit = false;
+        m_period = 0.0;
+        m_work = 0.0;
+        m_workJitter = 0.0;
+        m_gpu = 0.0;
+        m_backendCpu = 0.0;
+        m_trim = 0.0;
+    }
+
+    // Kept in hand whatever the jitter, and what a waited-for refresh gets at least.
+    static constexpr double kMargin = 0.4;
+    static constexpr double kVSyncMargin = 1.5;
+    static constexpr double kMaxSleep = 100.0;
+    static constexpr double kHitch = 250.0;
+#if USING( ME_PLATFORM_WINDOWS )
+    // Windows sleeps to its timer's resolution, a millisecond at best.
+    static constexpr double kSleepGrain = 1.5;
+#else
+    static constexpr double kSleepGrain = 0.2;
+#endif
+
+    Mode m_mode = Mode::Off;
+    bool m_hasTarget = false;
+    bool m_hasSubmit = false;
+    Clock::time_point m_target;
+    Clock::time_point m_lastSubmit;
+    double m_slept = 0.0;
+    double m_period = 0.0;
+    double m_work = 0.0;
+    double m_workJitter = 0.0;
+    double m_gpu = 0.0;
+    double m_backendCpu = 0.0;
+    double m_trim = 0.0;
+};

@@ -20,6 +20,9 @@ class RmlUiCore;
 //   Graphics.VSync              bool, wait for the display's refresh (game builds; on by default)
 //   Graphics.MaxFrameRate       0..1000 frames a second; 0 = no player cap (the project's
 //                               Engine.cfg MaxFrameRate, uncapped without one). --max-fps wins
+//   Graphics.LowLatency         "Off", "On" (the default) or "Boost": each frame starts just in time
+//                               for the GPU instead of queueing behind it (Engine/FramePacer.h, and
+//                               the driver's own mode where it has one; Boost also holds its clocks up)
 //   Graphics.UIAntialiasing     0, 2, 4, 8 or 16: samples for the UI's render target (4 by default),
 //                               which smooths rotated and transformed UI edges
 //   Audio.Master|Music|SFX|UI|Voice   0..1, scaling the project's bus mix
@@ -53,6 +56,8 @@ public:
         HardwareBudget* Budget = nullptr;
         // Graphics.VSync and Graphics.MaxFrameRate, always together (Engine::ApplyPlayerFrameLimits).
         std::function<void( bool InVSync, float InMaxFrameRate )> FrameLimits;
+        // Graphics.LowLatency: "Off", "On" or "Boost" (Engine::ApplyPlayerLowLatency).
+        std::function<void( const std::string& InMode )> LowLatency;
     };
 
     PlayerSettings();

@@ -268,7 +268,7 @@ json PlayerSettings::Defaults()
     return {
         { "Version", kVersion },
         { "Graphics", { { "Quality", "" }, { "RenderScale", 1.0 }, { "DynamicResolution", false }, { "Upscale", "" }, { "VSync", true }, { "MaxFrameRate", 0.0 },
-            { "UIAntialiasing", 4.0 } } },
+            { "LowLatency", "On" }, { "UIAntialiasing", 4.0 } } },
         { "Audio", audio },
         { "Language", "" },
         { "Accessibility", { { "TextScale", 1.0 }, { "ReduceMotion", false }, { "HighContrast", false }, { "Subtitles", true }, { "SpeakerNames", true },
@@ -519,6 +519,7 @@ void PlayerSettings::Apply()
     ApplyKey( "Graphics.Quality" );
     ApplyKey( "Graphics.RenderScale" );
     ApplyKey( "Graphics.VSync" );
+    ApplyKey( "Graphics.LowLatency" );
     ApplyKey( "Graphics.UIAntialiasing" );
     for( int bus = 0; bus < static_cast<int>( AudioBus::Count ); ++bus )
     {
@@ -569,6 +570,10 @@ void PlayerSettings::ApplyKey( const std::string& InKey )
         const json* vsync = Find( m_document, "Graphics.VSync" );
         const json* maxFrameRate = Find( m_document, "Graphics.MaxFrameRate" );
         m_targets.FrameLimits( !vsync || !vsync->is_boolean() || vsync->get<bool>(), maxFrameRate && maxFrameRate->is_number() ? maxFrameRate->get<float>() : 0.f );
+    }
+    else if( InKey == "Graphics.LowLatency" && m_targets.LowLatency && value->is_string() )
+    {
+        m_targets.LowLatency( value->get<std::string>() );
     }
     else if( InKey.rfind( "Audio.", 0 ) == 0 && m_targets.Audio && value->is_number() )
     {
