@@ -91,10 +91,17 @@ private:
     };
     std::vector<RetiringTerrain> m_retiringTerrains;
     std::unordered_map<uint64_t, std::shared_ptr<Moonlight::MeshIndexData>> m_terrainTopology;
-    std::unordered_map<uint64_t, std::vector<unsigned int>> m_compactCommands;
+    // A compact model's part commands (mesh cache ids), and the gather that last saw the model
+    // (m_gatherCount): one a gather didn't see has its commands released.
+    struct CompactParts
+    {
+        std::vector<unsigned int> Ids;
+        uint64_t Seen = 0;
+    };
+    std::unordered_map<uint64_t, CompactParts> m_compactCommands;
     std::unordered_map<uint64_t, unsigned int> m_meshCommands;
-    // Retained mesh commands (ME-390): per mesh cache id, the entity whose own Mesh last wrote a
-    // command that can be kept across frames (0: none). Such a command is checked against its
+    // Retained mesh commands (ME-390): per mesh cache id, the entity whose own Mesh (or
+    // whose compact model part) last wrote a command that can be kept across frames (0: none). Such a command is checked against its
     // sources each frame (RetainedCommandHolds) and rebuilt only when one changed. Reset when the
     // renderer's mesh cache generation changes.
     std::vector<uint64_t> m_retainedOwner;

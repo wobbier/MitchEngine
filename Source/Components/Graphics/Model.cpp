@@ -351,6 +351,14 @@ void Model::UpdatePoseMatrices()
     for( const auto& node : m_nodes ) node.Pose->GetLocalToWorldMatrix();
 }
 
+
+bool Model::IsPoseClean() const
+{
+    for( const auto& node : m_nodes ) if( node.Pose->IsDirty() ) return false;
+    return true;
+}
+
+
 EntityHandle Model::GetNodeEntity( int InIndex ) const
 {
     for( int i = InIndex; i >= 0; i = m_nodes[i].ParentIndex )

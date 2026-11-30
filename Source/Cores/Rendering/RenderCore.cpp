@@ -415,7 +415,7 @@ void RenderCore::HideCommands()
     auto& cache = GetEngine().GetRenderer().GetMeshCache();
     Moonlight::MeshCommand empty;
     for( const auto& entry : m_meshCommands ) cache.Update( entry.second, empty );
-    for( const auto& entry : m_compactCommands ) for( unsigned int id : entry.second ) cache.Update( id, empty );
+    for( const auto& entry : m_compactCommands ) for( unsigned int id : entry.second.Ids ) cache.Update( id, empty );
     for( const auto& entry : m_terrainDraws ) for( const auto& part : entry.second->Parts ) if( part ) cache.Update( part->GetId(), empty );
     for( const auto& entry : m_foliageDraws ) for( const auto& instance : entry.second.Instances ) for( const auto& part : instance.second.Parts ) if( part ) cache.Update( part->GetId(), empty );
 }
@@ -434,7 +434,7 @@ void RenderCore::ReleaseCompactParts( Entity& InEntity )
     auto parts = m_compactCommands.find( InEntity.GetId().Value() );
     if( parts != m_compactCommands.end() )
     {
-        for( unsigned int id : parts->second ) GetEngine().GetRenderer().GetMeshCache().Pop( id );
+        for( unsigned int id : parts->second.Ids ) { ForgetRetained( id ); GetEngine().GetRenderer().GetMeshCache().Pop( id ); }
         m_compactCommands.erase( parts );
         if( Model* model = InEntity.TryGetComponent<Model>() )
             for( auto& part : model->GetRenderParts() ) part.Renderer->Id = std::numeric_limits<unsigned int>::max();
@@ -513,7 +513,6 @@ void RenderCore::Update( const UpdateContext& inUpdateContext )
             InItem.OutlineWidth = outline->Width;
         }
     };
-    std::unordered_set<uint64_t> compactModels;
     std::unordered_set<uint64_t> terrains;
     // Terrain honors every rendering camera plus World View, using the current late-update snapshot.
     std::vector<TerrainData::LodView> terrainViews;
@@ -688,7 +687,10 @@ void RenderCore::Update( const UpdateContext& inUpdateContext )
     // An entity's own Mesh whose kept command still matches everything it was built from: then
     // only its visibility runs this frame (ME-390). Anything else is rebuilt by the mesh job.
     // Runs on gather workers: it reads the entity, writes only this command's Visible and flags.
-    const auto retainedHolds = [&]( Entity& entity, Mesh& mesh, uint64_t id ) -> bool {
+    // A compact model's part passes its world matrix (InPartWorld) and the model's entity
+    // (InOutlineRoot, whose Outline its parts take): `entity` is then the part's node entity, and
+    // the caller has checked the model's own transform and poses.
+    const auto retainedHolds = [&]( Entity& entity, Mesh& mesh, uint64_t id, const glm::mat4* InPartWorld = nullptr, Entity* InOutlineRoot = nullptr ) -> bool {
         const unsigned int slot = mesh.Id;
         if( slot >= m_retainedOwner.size() || m_retainedOwner[slot] != id || slot >= meshCache.Commands.size() )
         {
@@ -702,10 +704,20 @@ void RenderCore::Update( const UpdateContext& inUpdateContext )
         {
             return false;
         }
-        Transform* transform = entity.TryGetComponent<Transform>();
-        if( !transform || transform->IsDirty() || transform->GetLocalToWorldMatrix().GetInternalMatrix() != command.Transform )
+        if( InPartWorld )
         {
-            return false;
+            if( *InPartWorld != command.Transform )
+            {
+                return false;
+            }
+        }
+        else
+        {
+            Transform* transform = entity.TryGetComponent<Transform>();
+            if( !transform || transform->IsDirty() || transform->GetLocalToWorldMatrix().GetInternalMatrix() != command.Transform )
+            {
+                return false;
+            }
         }
         // Screen-door fades and LOD crossfades change every frame they run.
         if( mesh.DitherFade != 0.f || command.DitherFade != 0.f || mesh.m_lodCrossfade.From != 0xFF || command.CrossfadeLod != 0xFF
@@ -774,6 +786,10 @@ void RenderCore::Update( const UpdateContext& inUpdateContext )
             return false;
         }
         const Outline* outline = entity.TryGetComponent<Outline>();
+        if( InOutlineRoot && ( !outline || !outline->IsEnabled() ) )
+        {
+            outline = InOutlineRoot->TryGetComponent<Outline>();
+        }
         const bool outlined = outline && outline->IsEnabled();
         if( command.Outlined != outlined || ( outlined && ( command.OutlineColor.InternalVector != outline->Color.InternalVector || command.OutlineWidth != outline->Width ) ) )
         {
@@ -833,9 +849,10 @@ void RenderCore::Update( const UpdateContext& inUpdateContext )
             }
             Model* model = entity.TryGetComponent<Model>();
             if( !model || !model->IsEnabled() || !model->IsCompact() ) return;
-            compactModels.insert( entity.GetId().Value() );
             model->UpdatePoseMatrices();
-            auto& ids = m_compactCommands[entity.GetId().Value()];
+            CompactParts& compact = m_compactCommands[entity.GetId().Value()];
+            compact.Seen = m_gatherCount;
+            auto& ids = compact.Ids;
             for( auto& part : model->GetRenderParts() )
             {
                 if( model->IsPartExternal( part ) ) continue;
@@ -846,8 +863,44 @@ void RenderCore::Update( const UpdateContext& inUpdateContext )
                     ids.push_back( mesh.Id );
                 }
                 items.push_back( { &mesh, model->GetPartWorld( part ), model->GetNodeEntity( part.NodeIndex ) } );
+                items.back().Retainable = true;
                 applyOutline( items.back(), entity );
             }
+        };
+        // A compact model already registered (every part has its command; the model's transform
+        // and node poses are clean): its parts are gathered here, and a part whose kept command
+        // still holds (retainedHolds, which also runs its visibility) has nothing to gather. Runs on
+        // gather workers: reads only, but for this model's Seen stamp. Else gatherEntity has it.
+        const auto gatherCompact = [&]( Entity& entity, Model& model, uint64_t id, std::vector<RenderItem>& outItems ) -> bool {
+            const auto found = m_compactCommands.find( id );
+            const Transform* transform = entity.TryGetComponent<Transform>();
+            if( found == m_compactCommands.end() || !transform || transform->IsDirty() || !model.IsPoseClean() )
+            {
+                return false;
+            }
+            for( const auto& part : model.GetRenderParts() )
+            {
+                if( part.Renderer->Id == std::numeric_limits<unsigned int>::max() || model.IsPartExternal( part ) )
+                {
+                    return false;
+                }
+            }
+            for( auto& part : model.GetRenderParts() )
+            {
+                EntityHandle owner = model.GetNodeEntity( part.NodeIndex );
+                const Matrix4 world = model.GetPartWorld( part );
+                const bool holds = retain && owner && retainedHolds( *owner.Get(), *part.Renderer, owner->GetId().Value(), &world.GetInternalMatrix(), &entity );
+                if( holds && !verifyRetained )
+                {
+                    continue;
+                }
+                outItems.push_back( { part.Renderer.get(), world, owner } );
+                outItems.back().Retainable = true;
+                outItems.back().Verify = holds;
+                applyOutline( outItems.back(), entity );
+            }
+            found->second.Seen = m_gatherCount;
+            return true;
         };
         // The common case, a mesh already registered last frame, needs only reads (components,
         // a clean world matrix, and finds on maps nothing writes until the merge), so workers
@@ -862,11 +915,12 @@ void RenderCore::Update( const UpdateContext& inUpdateContext )
             {
                 return false;
             }
-            if( const Model* model = entity.TryGetComponent<Model>(); model && model->IsEnabled() && model->IsCompact() )
-            {
-                return false;
-            }
             Mesh* mesh = entity.TryGetComponent<Mesh>();
+            if( Model* model = entity.TryGetComponent<Model>(); model && model->IsEnabled() && model->IsCompact() )
+            {
+                // (An entity with a Mesh of its own beside the model takes the serial path.)
+                return !mesh && gatherCompact( entity, *model, id, outItems );
+            }
             // Most often its kept command still holds, and there's nothing to gather (ME-390).
             if( retain && mesh && mesh->IsEnabled() && retainedHolds( entity, *mesh, id ) )
             {
@@ -971,8 +1025,8 @@ void RenderCore::Update( const UpdateContext& inUpdateContext )
 
         for( auto it = m_compactCommands.begin(); it != m_compactCommands.end(); )
         {
-            if( compactModels.count( it->first ) ) { ++it; continue; }
-            for( unsigned int id : it->second ) renderer.GetMeshCache().Pop( id );
+            if( it->second.Seen == m_gatherCount ) { ++it; continue; }
+            for( unsigned int id : it->second.Ids ) { ForgetRetained( id ); renderer.GetMeshCache().Pop( id ); }
             EntityHandle entity = GetWorld().FindEntityByIDValue( it->first );
             if( entity ) if( Model* model = entity->TryGetComponent<Model>() )
                 for( auto& part : model->GetRenderParts() ) part.Renderer->Id = std::numeric_limits<unsigned int>::max();
@@ -1477,7 +1531,7 @@ void RenderCore::OnStop()
         // Another world's commands stay: only this core's go.
         auto& cache = GetEngine().GetRenderer().GetMeshCache();
         for( const auto& entry : m_meshCommands ) cache.Pop( entry.second );
-        for( const auto& entry : m_compactCommands ) for( unsigned int id : entry.second ) cache.Pop( id );
+        for( const auto& entry : m_compactCommands ) for( unsigned int id : entry.second.Ids ) cache.Pop( id );
     }
     m_compactCommands.clear(); m_meshCommands.clear(); m_retainedOwner.clear();
     if( !m_sharesRenderer )

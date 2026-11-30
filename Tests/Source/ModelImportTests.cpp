@@ -655,6 +655,16 @@ TEST_CASE( "Models: compact instances retain pivots and expose only requested no
     CHECK( model.GetNodes()[3].Path.find( "%2F%23%25" ) != std::string::npos );
     CHECK( model.GetNodeWorld( 1 ).GetPosition().x == doctest::Approx( 16.f ) );
     CHECK( model.GetNodeWorld( 1 ).GetPosition().y == doctest::Approx( 4.f ) );
+    // A model at rest reads as clean (RenderCore then keeps its parts' commands); a moved node
+    // doesn't until its matrices are updated, and takes its children with it.
+    model.UpdatePoseMatrices();
+    CHECK( model.IsPoseClean() );
+    model.GetNodeTransform( 0 )->Translate( Vector3( 0.f, 1.f, 0.f ) );
+    CHECK_FALSE( model.IsPoseClean() );
+    model.UpdatePoseMatrices();
+    CHECK( model.IsPoseClean() );
+    model.GetNodeTransform( 0 )->Translate( Vector3( 0.f, -1.f, 0.f ) );
+    model.UpdatePoseMatrices();
     auto exposed = model.ExposeNode( model.GetNodes()[1].Path );
     REQUIRE( exposed );
     CHECK( instance->GetComponent<Transform>().GetChildren().size() == 1 );

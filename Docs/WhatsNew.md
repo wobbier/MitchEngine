@@ -2,6 +2,11 @@
 
 > Shown by Help > What's New, and once by itself whenever this page changes (ED-3). Newest first.
 
+## Late November 2026: scenes full of models
+
+- Models no longer cost main-thread time every frame just for being in the scene. A model that isn't moving is skipped, and one that is has its parts prepared on the job workers. A forest of 6,400 tree models went from 7 ms a frame of render preparation to under 1 ms.
+- Static model parts now join GPU-driven culling and occlusion, like plain meshes.
+
 ## Late November 2026: guitars, drum kits and wheels
 
 - `Input::GetGamepadKind( slot )` tells a guitar, drum kit, wheel, arcade stick, flight stick or dance pad from a standard pad. They still read as pads: a guitar's frets are the face buttons and its strum bar is the dpad.

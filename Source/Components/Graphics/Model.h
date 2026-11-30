@@ -76,6 +76,8 @@ public:
     static void CaptureExposedEdits( World& InWorld );
     static void UpdateExposedNodes( World& InWorld );
     void UpdatePoseMatrices();
+    // No node pose waits on a matrix update: the part worlds are as last read (read-only).
+    bool IsPoseClean() const;
     EntityHandle GetNodeEntity( int InIndex ) const;
     AABB GetWorldBounds( int InNode = -1 ) const;
 
