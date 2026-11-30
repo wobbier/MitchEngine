@@ -134,7 +134,7 @@ quadrantChart
     "Ultralight removal": [0.9, 0.75]
 ```
 
-### F. Frame time and latency (assessed 2026-11-30, at c6e71768)
+### F. Frame time and latency (assessed 2026-11-30, at c6e71768; hitches at fae5746c plus the text warm-up)
 
 The question was whether the engine's architecture is wrong for the load now on it, or whether specific things are. Measured on Drumsmith (Profile build, RTX 4090, Ryzen 9950X3D, 5120x1440), it is the second. The facts are in `Rendering-Pipeline.md` (Threads, frame latency and pacing; Retained mesh commands), `Jobs-and-Events.md` and `ECS.md`; this is the reading of them.
 
@@ -145,6 +145,7 @@ The question was whether the engine's architecture is wrong for the load now on 
 - The ECS storage is not the problem. Pools are contiguous and the hot paths aren't multi-component joins; archetypes would move none of the costs found.
 - The costs found were of two kinds, both local: **polling things at rest** (every model's node poses three times a frame, every transform whenever one was dirty, every mesh command rebuilt when its entity only moved, frames queued for a GPU that wasn't ready) and **strings on hot paths** (JSON map lookups per mesh part per frame, `std::function` and string scope names). Each fix was a flag, a list or a cached value, not a redesign.
 - One tool was costing a third of the frame: RenderDoc's hook, loaded by default.
+- **Hitches were a third kind, and none of them showed in an average** (a second pass, at fae5746c plus the text warm-up). All three were work deferred to the worst moment: levels of detail cross-fading on every mesh at once after a camera cut, a font's effect textures built on the frame its text first showed, and a pacer that planned the frame after a hitch from a stale time and left frames starting in pairs for most of a second. With them fixed the longest frame of a 14 s capture is 5.5 ms of main-thread work against a 3.2 ms median (it was 9.8). The method that found them is worth keeping: list the frames whose main-thread work is over twice the median from an untraced `--frame-log`, then name the function with a sampling profiler. `--trace` had a hitch of its own until this pass (about 10 ms on every thread whenever its event buffer doubled; the events are kept in chunks now), so check a hitch seen only in a traced run against an untraced one.
 
 **What I would still change, in order**
 
@@ -157,6 +158,7 @@ The question was whether the engine's architecture is wrong for the load now on 
 | Half-resolution linear depth for SSAO, fog resolve and blur | M | M | Each of those taps the full-resolution D32F depth and runs a matrix multiply; one R32F half-res target read by all of them is the usual fix (about 0.2 to 0.3 ms a scene) |
 | Far sun cascades every other frame, small-caster rejection | M | M | Cascades are 0.8 to 1.2 ms a scene and all four render every frame |
 | Parallel submission | M | M | `Renderer::Render` (the submit) is now the largest main-thread scope: 1.8 ms in the forest. bgfx encoders per camera and per cascade would split it (FND-13). Frame- and view-constant uniforms are also re-sent per draw: `setViewUniform` first |
+| Font textures off the main thread | L-M | M | Text warm-up moved RmlUi's font texture builds to load time, where they still block (38 textures for one HUD). A resize or a text-scale change rebuilds them on first draw. RmlUi builds them inside its render call; doing it on a job needs its font engine interface replaced or a patch upstream |
 | A latency mode on Linux for NVIDIA | L | S | bgfx enables Reflex on Windows only; the pacer covers the same ground from outside the driver. Revisit if bgfx upstream enables `VK_NV_low_latency2` on Linux |
 | Build flags | M | S | The Profile and Retail configs build `-O3 -fPIC` without LTO or `-march`: small accessors defined in `.cpp` files (`World::GetRecord`, `Transform::IsDirty`) are real calls. `-flto -fno-semantic-interposition`, and inline the record lookup |
 | `MeshCommand` layout | L-M | M-L | 240 bytes in a `std::deque`, read across four cache lines by the camera loops. Parallel arrays by id would help the CPU-bound case; not worth it before parallel submission |

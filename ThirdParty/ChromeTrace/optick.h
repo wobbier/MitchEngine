@@ -73,7 +73,8 @@ public:
     void Start()
     {
         std::lock_guard<std::mutex> lock( m_mutex );
-        m_events.clear();
+        m_chunks.clear();
+        m_eventCount = 0;
         // Short-lived threads (std::async) come and go; forget the ones already gone.
         for( auto it = m_threads.begin(); it != m_threads.end(); )
         {
@@ -116,7 +117,16 @@ public:
     {
         if( !IsRecording() ) return;
         std::lock_guard<std::mutex> lock( m_mutex );
-        m_events.push_back( { name, cat, ts, dur, ThreadIndex() } );
+        // Events are kept in chunks that never move. One growing vector stopped every thread that
+        // closed a zone for about 10 ms each time it doubled (half a million events moved under
+        // this lock): a hitch in the capture that the game didn't have.
+        if( m_chunks.empty() || m_chunks.back().size() == kChunkEvents )
+        {
+            m_chunks.emplace_back();
+            m_chunks.back().reserve( kChunkEvents );
+        }
+        m_chunks.back().push_back( { name, cat, ts, dur, ThreadIndex() } );
+        ++m_eventCount;
     }
 
     // JSON-escape a string (handles quotes, backslashes, and control chars)
@@ -158,7 +168,7 @@ public:
         bool first = true;
         // Every registered thread's lane, named and ordered, with a marker at the capture's start so
         // viewers show it even when the thread did nothing during the capture.
-        const int64_t markerTs = m_captureStart > 0 ? m_captureStart : ( m_events.empty() ? NowUs() : m_events.front().ts );
+        const int64_t markerTs = m_captureStart > 0 ? m_captureStart : ( m_eventCount == 0 ? NowUs() : m_chunks.front().front().ts );
         // Lanes in registration order, except that names differing only by a number ("Job Worker 2",
         // "Job Worker 10") keep numeric order: workers register in whatever order they start.
         std::vector<std::pair<int, const Thread*>> lanes;
@@ -194,17 +204,20 @@ public:
                 (double)markerTs, tid );
             first = false;
         }
-        for( const auto& e : m_events )
+        for( const auto& chunk : m_chunks )
         {
-            if( !first ) fputc( ',', f );
-            fprintf( f,
-                "{\"name\":\"%s\",\"cat\":\"%s\",\"ph\":\"X\",\"ts\":%.3f,\"dur\":%.3f,\"pid\":1,\"tid\":%d}\n",
-                JsonEscape( e.name ).c_str(), e.cat, (double)e.ts, (double)e.dur, e.tid );
-            first = false;
+            for( const auto& e : chunk )
+            {
+                if( !first ) fputc( ',', f );
+                fprintf( f,
+                    "{\"name\":\"%s\",\"cat\":\"%s\",\"ph\":\"X\",\"ts\":%.3f,\"dur\":%.3f,\"pid\":1,\"tid\":%d}\n",
+                    JsonEscape( e.name ).c_str(), e.cat, (double)e.ts, (double)e.dur, e.tid );
+                first = false;
+            }
         }
         fprintf( f, "]}\n" );
         fclose( f );
-        fprintf( stdout, "[ChromeTrace] Saved %zu events -> %s\n", m_events.size(), out.c_str() );
+        fprintf( stdout, "[ChromeTrace] Saved %zu events -> %s\n", m_eventCount, out.c_str() );
     }
 
 private:
@@ -217,7 +230,9 @@ private:
 
     std::atomic<bool>     m_recording{ false };
     std::mutex            m_mutex;
-    std::vector<Event>    m_events;
+    static constexpr size_t kChunkEvents = 16384;
+    std::vector<std::vector<Event>> m_chunks;
+    size_t                m_eventCount = 0;
     std::map<int, Thread> m_threads;
     int                   m_nextSortIndex = 0;
     int64_t               m_captureStart = 0;
