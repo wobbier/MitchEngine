@@ -73,8 +73,6 @@ private:
     double m_waitRenderTotal = 0.0;
     double m_renderThreadTotal = 0.0;
     double m_gpuTotal = 0.0;
-    double m_gpuDoneTotal = 0.0;
-    double m_pipelineQueueTotal = 0.0;
     double m_backendBlockedTotal = 0.0;
     double m_pacingDelayTotal = 0.0;
     bool m_rendererThreaded = false;

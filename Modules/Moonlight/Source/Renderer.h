@@ -752,17 +752,11 @@ private:
     // sat blocked (the pacer's BackendBlocked). Every frame goes through here.
     uint32_t SubmitFrame();
     // When each recent frame's simulation started and when it was handed to bgfx, by bgfx frame
-    // number: GatherFrameStats turns the frame the GPU last reported into measured latencies.
-    static constexpr uint32_t kFrameHistory = 32;
+    // number: the frame's own work, for the pacer, and the frame log's clock columns.
+    static constexpr uint32_t kFrameHistory = 8;
     int64_t m_frameStartTicks[kFrameHistory] = {};
     int64_t m_frameHandOffTicks[kFrameHistory] = {};
     uint32_t m_frameNumbers[kFrameHistory] = {};
-    uint32_t m_lastGpuFrame = UINT32_MAX;
-    // GPU timestamps minus CPU time, at its smallest: the frame that went straight through.
-    double m_gpuClockDelta = 0.0;
-    bool m_gpuClockKnown = false;
-    double m_gpuClockCandidate = 0.0;
-    uint32_t m_gpuClockCandidateCount = 0;
     // Single-threaded: how long the last bgfx::frame() call was blocked, and the CPU time it used
     // (-1: can't be measured).
     double m_frameBlockedMilliseconds = -1.0;

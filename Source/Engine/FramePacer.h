@@ -73,17 +73,37 @@ public:
     }
     Mode GetMode() const { return m_mode; }
 
+    using Clock = std::chrono::steady_clock;
+
+    // How long the frame starting at InNow should wait first, in milliseconds (0: start now).
+    // Wait calls it; tests call it with their own clock.
+    double PlanDelay( Clock::time_point InNow )
+    {
+        if( m_mode == Mode::Off || !m_hasTarget )
+        {
+            return 0.0;
+        }
+        m_hasTarget = false;
+        const double planned = ToMilliseconds( m_target - InNow );
+        if( !m_engaged || planned < kMinSleep )
+        {
+            return 0.0;
+        }
+        // Never longer than a few periods, whatever was planned: a plan made from a bad sample
+        // must not stall the game.
+        return std::min( planned, std::min( kMaxSleep, 3.0 * std::max( m_period, 1.0 ) ) );
+    }
+
     // At the top of a frame, before the window's messages and input are read. Returns the
     // milliseconds slept.
     double Wait()
     {
         const Clock::time_point now = Clock::now();
         m_slept = 0.0;
-        if( m_mode != Mode::Off && m_hasTarget && m_target > now )
+        const double delay = PlanDelay( now );
+        if( delay > 0.0 )
         {
-            // Never longer than a few periods, whatever was planned: a plan made from a bad sample
-            // must not stall the game.
-            const Clock::time_point until = std::min( m_target, now + ToDuration( std::min( kMaxSleep, 3.0 * std::max( m_period, 1.0 ) ) ) );
+            const Clock::time_point until = now + ToDuration( delay );
             // Sleep most of it, then yield to the instant: an OS sleep wakes late by its timer's grain.
             const Clock::time_point coarse = until - ToDuration( kSleepGrain );
             if( Clock::now() < coarse )
@@ -96,19 +116,24 @@ public:
             }
             m_slept = ToMilliseconds( Clock::now() - now );
         }
-        m_hasTarget = false;
         return m_slept;
     }
 
     // After the frame was handed to the renderer and its statistics gathered: plans the next start.
     void Update( const Input& InInput )
     {
+        Update( InInput, Clock::now() );
+    }
+
+    // The same with the time given (tests).
+    void Update( const Input& InInput, Clock::time_point InNow )
+    {
         m_hasTarget = false;
         if( m_mode == Mode::Off )
         {
             return;
         }
-        const Clock::time_point now = Clock::now();
+        const Clock::time_point now = InNow;
         if( InInput.Work > kHitch || InInput.SubmitAge > kHitch || InInput.SubmitAge < 0.0 )
         {
             // A load or a stall: what was measured says nothing about the next frame.
@@ -161,8 +186,16 @@ public:
             // What prediction leaves over shows as the backend's measured wait: more than the
             // margin, it arrived early (lead more); none, it arrived late (lead less, and faster:
             // late costs frame rate, early only latency).
+            // Only while the pacer is engaged: with no sleep taken the wait says nothing about the lead.
             const double error = InInput.BackendBlocked - margin;
-            m_trim += error > 0.0 ? std::min( error, 2.0 ) * 0.15 : std::max( error, -2.0 ) * 0.4;
+            if( m_engaged )
+            {
+                m_trim += error > 0.0 ? std::min( error, 2.0 ) * 0.15 : std::max( error, -2.0 ) * 0.4;
+            }
+            else
+            {
+                m_trim *= 0.9;
+            }
             // Up to a period and a half over: a display's refresh can hold a frame that long.
             m_trim = std::clamp( m_trim, -m_period, 1.5 * m_period );
             lead = std::max( 0.0, m_gpu - m_backendCpu + m_trim );
@@ -171,6 +204,14 @@ public:
         {
             m_trim = 0.0;
         }
+
+        // Worth doing? What pacing would take off the latency is the time this thread has to spare
+        // each period plus the lead (without the trim, which only moves while engaged). A gain
+        // that is a small part of the period isn't worth the risk of a late frame: engage at a
+        // fair share of it, let go at half that.
+        const double gain = ( m_period - m_work - margin ) + ( full ? std::max( 0.0, m_gpu - m_backendCpu ) : 0.0 );
+        const double engage = std::max( kMinGain, kMinGainOfPeriod * m_period );
+        m_engaged = gain >= ( m_engaged ? engage * 0.5 : engage );
 
         // Threaded, the newest submit known is the frame before the one just handed over: the
         // backend finishes that one a period later, and the next frame's turn comes then.
@@ -183,10 +224,9 @@ public:
     // What the plan is made of, for the profiler and tests.
     double GetPeriodMilliseconds() const { return m_period; }
     double GetLeadTrimMilliseconds() const { return m_trim; }
+    bool IsEngaged() const { return m_engaged; }
 
 private:
-    using Clock = std::chrono::steady_clock;
-
     static Clock::duration ToDuration( double InMilliseconds )
     {
         return std::chrono::duration_cast<Clock::duration>( std::chrono::duration<double, std::milli>( InMilliseconds ) );
@@ -207,11 +247,16 @@ private:
         m_gpu = 0.0;
         m_backendCpu = 0.0;
         m_trim = 0.0;
+        m_engaged = false;
     }
 
     // Kept in hand whatever the jitter, and what a waited-for refresh gets at least.
     static constexpr double kMargin = 0.4;
     static constexpr double kVSyncMargin = 1.5;
+    // The least latency gain worth pacing for: this much, or this share of the period if more.
+    static constexpr double kMinGain = 0.75;
+    static constexpr double kMinGainOfPeriod = 0.2;
+    static constexpr double kMinSleep = 0.05;
     static constexpr double kMaxSleep = 100.0;
     static constexpr double kHitch = 250.0;
 #if USING( ME_PLATFORM_WINDOWS )
@@ -224,6 +269,7 @@ private:
     Mode m_mode = Mode::Off;
     bool m_hasTarget = false;
     bool m_hasSubmit = false;
+    bool m_engaged = false;
     Clock::time_point m_target;
     Clock::time_point m_lastSubmit;
     double m_slept = 0.0;

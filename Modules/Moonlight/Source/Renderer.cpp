@@ -1100,56 +1100,6 @@ void BGFXRenderer::GatherFrameStats()
         out.FrameReturnClockMilliseconds = double( m_frameReturnTicks ) * 1000.0 / hpFrequency;
         out.SubmitEndClockMilliseconds = double( stats->cpuTimeEnd ) * 1000.0 / hpFrequency;
     }
-    // The frame whose GPU timings just came back: its simulation start to the GPU finishing it.
-    // GPU timestamps run on the GPU's clock, so they are tied to this one by the frame with the
-    // smallest gap between its hand-off and the GPU starting it (it went straight through).
-    if( stats->gpuFrameNum != m_lastGpuFrame && stats->gpuTimeEnd > stats->gpuTimeBegin && stats->gpuTimerFreq > 0 )
-    {
-        m_lastGpuFrame = stats->gpuFrameNum;
-        const uint32_t slot = stats->gpuFrameNum % kFrameHistory;
-        if( m_frameNumbers[slot] == stats->gpuFrameNum && m_frameHandOffTicks[slot] != 0 && m_frameStartTicks[slot] != 0 )
-        {
-            const double hpFrequency = double( bx::getHPFrequency() );
-            const double gpuBegin = double( stats->gpuTimeBegin ) * 1000.0 / gpuFrequency;
-            const double gpuEnd = double( stats->gpuTimeEnd ) * 1000.0 / gpuFrequency;
-            const double handOff = double( m_frameHandOffTicks[slot] ) * 1000.0 / hpFrequency;
-            const double start = double( m_frameStartTicks[slot] ) * 1000.0 / hpFrequency;
-            const double delta = gpuBegin - handOff;
-            // A lower gap than any before is believed once three frames agree on it: a stray one
-            // (a timing that belongs to another frame, around a load) would otherwise stand for good.
-            constexpr double kAgree = 0.5;
-            if( !m_gpuClockKnown )
-            {
-                m_gpuClockDelta = delta;
-                m_gpuClockKnown = true;
-                m_gpuClockCandidateCount = 0;
-            }
-            else if( delta < m_gpuClockDelta - kAgree )
-            {
-                if( m_gpuClockCandidateCount > 0 && std::abs( delta - m_gpuClockCandidate ) <= kAgree )
-                {
-                    m_gpuClockCandidate = std::min( m_gpuClockCandidate, delta );
-                    if( ++m_gpuClockCandidateCount >= 3 )
-                    {
-                        m_gpuClockDelta = m_gpuClockCandidate;
-                        m_gpuClockCandidateCount = 0;
-                    }
-                }
-                else if( m_gpuClockCandidateCount == 0 || delta > m_gpuClockCandidate )
-                {
-                    // The nearest of the new lows starts the count: a real floor repeats.
-                    m_gpuClockCandidate = delta;
-                    m_gpuClockCandidateCount = 1;
-                }
-            }
-            else if( delta < m_gpuClockDelta )
-            {
-                m_gpuClockDelta = delta;
-            }
-            out.PipelineQueueMilliseconds = std::max( 0.0, delta - m_gpuClockDelta );
-            out.SimToGpuDoneMilliseconds = ( handOff - start ) + out.PipelineQueueMilliseconds + ( gpuEnd - gpuBegin );
-        }
-    }
     out.DrawCalls = stats->numDraw;
     out.Triangles = stats->numPrims[bgfx::Topology::TriList] + stats->numPrims[bgfx::Topology::TriStrip];
     out.GpuMemoryUsed = stats->gpuMemoryUsed;

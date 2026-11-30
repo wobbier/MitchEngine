@@ -59,14 +59,6 @@ public:
         double BackendCpuMilliseconds = -1.0;
         double SubmitAgeMilliseconds = 0.0;
         double FrameWorkMilliseconds = 0.0;
-        // Measured latency of the frame the GPU last reported, from the start of its simulation
-        // (BGFXRenderer::MarkFrameStart) to the GPU finishing it, and the part of that it spent
-        // queued between its hand-off (bgfx::frame) and the GPU starting it, over the least any
-        // frame has. GPU timestamps are tied to the CPU clock by that least-queued frame, so both
-        // read low until some frame has gone straight through (a menu, a loading screen), and the
-        // minimum backend time is not in them. 0 until the backend reports GPU frames.
-        double SimToGpuDoneMilliseconds = 0.0;
-        double PipelineQueueMilliseconds = 0.0;
         // The pacer's delay before this frame's simulation started.
         double PacingDelayMilliseconds = 0.0;
         // Absolute times on one clock, in milliseconds, for working out latency bounds from a
