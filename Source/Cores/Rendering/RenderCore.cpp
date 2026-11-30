@@ -1630,6 +1630,11 @@ void RenderCore::OnEditorInspect()
         {
             ImGui::SetTooltip( "Opaque Standard surfaces draw depth-only first, so the lit pass shades each pixel once instead of once per layer. Off draws every mesh once, as before" );
         }
+        checkbox( "Cutouts Test Depth Equal", renderer.CutoutDepthEqual );
+        if( ImGui::IsItemHovered() )
+        {
+            ImGui::SetTooltip( "After the prepass, alpha cutouts, dither fades and foliage shade only the fragments the prepass kept (an EQUAL depth test), not every cut-out texel in front of them. Needs both passes to rasterize the same depth: on by default on Vulkan. Holes in foliage mean this backend's two passes disagree: turn it off" );
+        }
         checkbox( "Froxel Fog", renderer.EnableFroxelFog );
         if( ImGui::IsItemHovered() )
         {

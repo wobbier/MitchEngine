@@ -519,10 +519,16 @@ bool Transform::IsDirty() const
 
 Matrix4 Transform::GetLocalMatrix() const
 {
-    const glm::mat4 T = glm::translate( glm::mat4( 1.0f ), LocalPosition.InternalVector );
-    const glm::mat4 R = glm::toMat4( LocalRotation.InternalQuat );
-    const glm::mat4 S = glm::scale( glm::mat4( 1.0f ), LocalScale.InternalVector );
-    return Matrix4( T * R * S );
+    // T * R * S written out: the rotation's columns scaled, and the translation in the last
+    // column. The same values as multiplying the three matrices (those products only add zeros
+    // and multiply by one), for a third of the arithmetic: every transform that moves pays this.
+    const glm::mat3 rotation = glm::mat3_cast( LocalRotation.InternalQuat );
+    const glm::vec3& scale = LocalScale.InternalVector;
+    return Matrix4( glm::mat4(
+        glm::vec4( rotation[0] * scale.x, 0.f ),
+        glm::vec4( rotation[1] * scale.y, 0.f ),
+        glm::vec4( rotation[2] * scale.z, 0.f ),
+        glm::vec4( LocalPosition.InternalVector, 1.f ) ) );
 }
 
 

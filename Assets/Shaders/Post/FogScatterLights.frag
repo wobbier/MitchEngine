@@ -18,6 +18,9 @@ uniform vec4 u_fogScatter;   // x samples per local light along its own stretch 
 
 #define FOG_MAX_LOCAL_LIGHTS 256   // LIGHT_DATA_WIDTH / LIGHT_DATA_TEXELS
 #define FOG_MAX_LIGHT_SAMPLES 32
+// A light's full sample count goes to a stretch covering 1 / this many radians or more as the
+// light sees it (0.8 rad).
+#define FOG_SAMPLE_BUDGET_PER_RADIAN 1.25
 
 // The stretch of a ray (unit _dir, from the origin) inside a sphere; _toCentre is centre - origin.
 // x start, y end; empty when y <= x.
@@ -184,14 +187,22 @@ vec3 fogLightBeam(float _light, vec3 _origin, vec3 _dir, float _marchStart, floa
 	float thetaEnd = atan((span.y - along) / approach);
 	vec3 fogOrigin = _origin + _dir * _marchStart;
 
+	// The samples are spread over the angle the stretch covers as the light sees it, and the
+	// budget is for a stretch that sweeps most of a radian (a ray passing close by the light).
+	// One that covers a sliver (a beam crossed far from its fixture) changes little from end to
+	// end, so it takes a share of the budget in proportion: at least two, three where a shadow
+	// can cut it. The estimate stays unbiased (the weights divide by the count used); what is
+	// given up is noise the temporal resolve was already averaging.
+	float samples = clamp(ceil(_samples * (thetaEnd - thetaStart) * FOG_SAMPLE_BUDGET_PER_RADIAN), min(_samples, shadowInfo.x > -0.5 ? 3.0 : 2.0), _samples);
+
 	float sum = 0.0;
 	for (int i = 0; i < FOG_MAX_LIGHT_SAMPLES; ++i)
 	{
-		if (float(i) >= _samples)
+		if (float(i) >= samples)
 		{
 			break;
 		}
-		float offset = approach * tan(mix(thetaStart, thetaEnd, (float(i) + _jitter) / _samples));
+		float offset = approach * tan(mix(thetaStart, thetaEnd, (float(i) + _jitter) / samples));
 		float t = clamp(along + offset, span.x, span.y);
 		vec3 p = _origin + _dir * t;
 		vec4 geometry = localLightGeometry(p, _light, t0, lightType);
@@ -218,7 +229,7 @@ vec3 fogLightBeam(float _light, vec3 _origin, vec3 _dir, float _marchStart, floa
 		float weight = (approach * approach + offset * offset) / approach;   // 1 / pdf, less the angle and count
 		sum += attenuation * henyeyGreenstein(dot(_dir, geometry.xyz), u_fogVolume2.x) * scatter * weight;
 	}
-	return t1.rgb * (sum * (thetaEnd - thetaStart) / _samples * t3.w);
+	return t1.rgb * (sum * (thetaEnd - thetaStart) / samples * t3.w);
 }
 
 void main()

@@ -350,6 +350,7 @@ void BGFXRenderer::Create( const RendererCreationSettings& settings )
         m_depthPrepassPrograms[1][0] = Moonlight::ShaderCommand( "Assets/Shaders/StandardSkinned", "Assets/Shaders/StandardDepthSolid" );
         m_depthPrepassPrograms[1][1] = Moonlight::ShaderCommand( "Assets/Shaders/StandardSkinned", "Assets/Shaders/StandardDepth" );
         EnableDepthPrepass = !CommandLine::Has( "--no-depth-prepass" );
+        CutoutDepthEqual = ( bgfx::getRendererType() == bgfx::RendererType::Vulkan || CommandLine::Has( "--cutout-depth-equal" ) ) && !CommandLine::Has( "--no-cutout-depth-equal" );
         EnableFroxelFog = CommandLine::Has( "--froxel-fog" );
         SkipUnseenRenderTextures = !CommandLine::Has( "--no-skip-unseen-render-textures" );
         Moonlight::ClusterBuilder::TestClusterBoxes = !CommandLine::Has( "--cluster-block-bounds" );
@@ -3817,10 +3818,14 @@ bgfx::ProgramHandle BGFXRenderer::BindMeshDrawState( const Moonlight::MeshComman
             {
                 return BGFX_INVALID_HANDLE;
             }
-            // The colour draw shades what the prepass left in front. LEQUAL rather than EQUAL: a
-            // fragment in front of the prepass depth still draws, so a backend whose two
-            // pipelines round a position differently loses pixels on one side of the error only.
-            state = ( state & ~( BGFX_STATE_WRITE_Z | BGFX_STATE_DEPTH_TEST_MASK ) ) | BGFX_STATE_DEPTH_TEST_LEQUAL;
+            // The colour draw shades what the prepass left in front. LEQUAL for a solid surface:
+            // a fragment in front of the prepass depth still draws, so a backend whose two
+            // pipelines round a position differently loses pixels on one side of the error only,
+            // and nothing solid is in front of the depth anyway. A draw that drops fragments
+            // does have something in front (its neighbours' cut-out texels), and takes EQUAL
+            // where the two passes are known to agree (CutoutDepthEqual).
+            const bool equal = CutoutDepthEqual && ( drops || !standard );
+            state = ( state & ~( BGFX_STATE_WRITE_Z | BGFX_STATE_DEPTH_TEST_MASK ) ) | ( equal ? BGFX_STATE_DEPTH_TEST_EQUAL : BGFX_STATE_DEPTH_TEST_LEQUAL );
         }
     }
 

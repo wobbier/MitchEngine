@@ -248,6 +248,14 @@ public:
     // view of its own before the opaque view, which then shades every pixel once instead of once
     // per layer. FeatureCaps.DepthPrepass masks it; --no-depth-prepass starts with it off.
     bool EnableDepthPrepass = true;
+    // After the prepass, a draw that drops fragments (an alpha cutout, a dither fade, foliage)
+    // tests its colour pass with EQUAL instead of LEQUAL: the cut-out texels of nearer leaves
+    // lie in front of the depth the prepass kept, pass LEQUAL and are shaded up to their discard,
+    // once for every card in front. EQUAL needs the two passes to rasterize the same depth to the
+    // bit, which holds where both programs run one compiled vertex shader: on by default on
+    // Vulkan (identical on NVIDIA and on Mesa's lavapipe), off elsewhere until it is checked
+    // there (--cutout-depth-equal / --no-cutout-depth-equal).
+    bool CutoutDepthEqual = false;
 
     // Froxel volumetric fog (ME-376): where compute is active, volumetric fog is lit into a froxel
     // grid and integrated in compute instead of ray marched per pixel. Off by default: it is several

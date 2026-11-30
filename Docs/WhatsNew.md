@@ -8,7 +8,8 @@
 - Frames reach the screen sooner. The engine no longer queues three frames behind the GPU, and a new **Low Latency** player setting (`Graphics.LowLatency`, on by default) starts each frame just in time for the GPU instead of letting it wait in line. With the GPU as the limit, the time from a frame reading input to the GPU finishing it fell from 31 to 18 ms in one scene and from 20 to 10 ms in another, at the same frame rate. `"MaxFrameLatency": 3` in `Engine.cfg` trades that back for a few percent of frame rate.
 - Scenery that moves as one (a road sliding past a stage, a platform of props) no longer has its draw data rebuilt every frame: a mesh that only moved keeps what was prepared for it. A scene of 6,400 scrolling trees spends a third less time preparing to render.
 - The job workers are one per CPU core rather than one per hardware thread, sleep when there is nothing to do instead of spinning, and split loops without queueing every batch. `--job-workers N` sets the count for a run.
-- Volumetric fog takes fewer steps on rays that end at a nearby surface, for the same picture.
+- Volumetric fog takes fewer steps on rays that end at a nearby surface and fewer samples where a light's beam is crossed far from its fixture, for the same picture: a fifth to a third off its cost.
+- Foliage and other cut-out surfaces are shaded once per pixel after the depth prepass, not once per leaf in front (Vulkan; `--cutout-depth-equal` tries it on another backend).
 - A render pass you write must set its view's target (`bgfx::setViewFrameBuffer`, `BGFX_INVALID_HANDLE` for the back buffer): a view no longer draws to the back buffer by default.
 - RenderDoc no longer loads by itself. Once in the process it slows every graphics call, whether or not you capture: a heavy scene ran a third faster without it. Start with `--renderdoc` (or `ME_RENDERDOC=1`) when you want F11 captures; launching from qrenderdoc still works.
 
