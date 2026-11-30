@@ -52,6 +52,13 @@ namespace Mathf
         return glm::degrees( rads );
     }
 
+    // Euler degrees that aim local +Z along direction with zero roll.
+    inline Vector3 LookEulerDegrees( const Vector3& direction )
+    {
+        const float horizontal = std::hypot( direction.x, direction.z );
+        return Vector3( Degrees( std::atan2( -direction.y, horizontal ) ), Degrees( std::atan2( direction.x, direction.z ) ), 0.f );
+    }
+
     template<class T>
     inline auto Sign( T inSign )
     {
