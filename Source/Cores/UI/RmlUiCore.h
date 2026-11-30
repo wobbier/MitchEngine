@@ -26,6 +26,18 @@ namespace Rml
 // renderer composites over the main camera (RenderView::UIComposite), so the editor's game
 // view shows them too. Mouse, keyboard and synthesized text input feed the context, .rml and
 // .rcss edits hot reload, and the RmlUi debugger toggles on F7 outside retail builds.
+// One step of menu navigation, whatever device it came from. The gamepad's dpad, South and East
+// arrive as these; a game feeds its own devices through RmlUiCore::InjectUiNav.
+enum class UiNavAction
+{
+    Up,
+    Down,
+    Left,
+    Right,
+    Accept,
+    Back,
+};
+
 class RmlUiCore final
     : public Core<RmlUiCore>
     , public EventReceiver
@@ -116,7 +128,23 @@ public:
     int GetActiveAntialiasing() const { return m_targetSamples; }
     void SetLanguage( const std::string& InCode );
     const std::string& GetLanguage() const { return m_language; }
+    // An arrow key or Return with nothing focused (or the focus on something no longer shown)
+    // focuses the first focusable element on screen instead: the first press lands the focus, the
+    // next one moves it.
     void InjectUiKey( int InKeyIdentifier, int InModifiers = 0 );
+    // Menu navigation from any device. The directions move focus by the documents' nav
+    // properties and Accept clicks the focused element, as the arrow keys and Return do. Back is
+    // not a key: it raises WasUiBackPressed, which the game's pages read beside their own Escape.
+    void InjectUiNav( UiNavAction InAction );
+    // A Back arrived since the UI last updated: injected earlier this frame, or the gamepad's
+    // East last frame. One frame long.
+    bool WasUiBackPressed() const { return m_backPressed; }
+    // Whether the gamepad's dpad, South and East navigate the UI (on by default). A game turns it
+    // off while the pad is playing: a guitar's frets and strum bar are those same buttons. Held
+    // buttons are still tracked, so turning it back on doesn't fire for one already down.
+    // InjectUiNav is not affected.
+    void SetGamepadNavEnabled( bool InEnabled ) { m_gamepadNavEnabled = InEnabled; }
+    bool IsGamepadNavEnabled() const { return m_gamepadNavEnabled; }
 
     // Alt+Z, in every build: hides the whole UI (documents and overlays) for screenshots. Hidden
     // documents keep updating but draw nothing and take no input; Alt+Z again or Escape brings
@@ -153,7 +181,10 @@ private:
     bool m_highContrast = false;
     bool m_uiHidden = false;   // Alt+Z
     std::string m_language;
-    bool m_gamepadNavDown[5] = {};   // dpad + south, for press transitions
+    bool m_gamepadNavDown[6] = {};   // dpad, south and east, for press transitions
+    bool m_gamepadNavEnabled = true; // SetGamepadNavEnabled
+    bool m_backPressed = false;      // WasUiBackPressed; cleared when the UI updates
+    bool FocusFirstElement();
 
     BGFXRenderer* m_renderer = nullptr;
     Rml::Context* m_context = nullptr;

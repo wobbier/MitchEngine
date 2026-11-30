@@ -217,7 +217,7 @@ namespace UIAutomation
 
         if( InCommand == "input-press" )
         {
-            // input-press Gamepad/DPadDown | Key/Tab | Key/ShiftTab ... : one UI navigation
+            // input-press Gamepad/DPadDown | Key/Tab | Key/ShiftTab | Back ... : one UI navigation
             // press, through the same key path the live gamepad mapping feeds.
             static const std::map<std::string, std::pair<int, int>> kPresses = {
                 { "Gamepad/DPadUp", { Rml::Input::KI_UP, 0 } },
@@ -233,6 +233,12 @@ namespace UIAutomation
                 { "Key/Left", { Rml::Input::KI_LEFT, 0 } },
                 { "Key/Right", { Rml::Input::KI_RIGHT, 0 } },
             };
+            // Back is not a key: it raises the core's back signal, as the gamepad's East does.
+            if( Trimmed( InArgs ) == "Gamepad/East" || Trimmed( InArgs ) == "Back" )
+            {
+                core->InjectUiNav( UiNavAction::Back );
+                return true;
+            }
             const auto press = kPresses.find( Trimmed( InArgs ) );
             if( press == kPresses.end() )
             {

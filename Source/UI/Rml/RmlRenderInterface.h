@@ -7,9 +7,11 @@ namespace Moonlight { class Texture; }
 #if USING( ME_RMLUI )
 
 #include <RmlUi/Core/RenderInterface.h>
+#include <RmlUi/Core/Vertex.h>
 #include <bgfx/bgfx.h>
 
 #include <cstdint>
+#include <string>
 #include <vector>
 
 // RmlUi on bgfx: compiled geometry in static buffers, premultiplied-alpha blending, per-draw
@@ -50,16 +52,40 @@ public:
     // Live handle counts, asserted by the leak doctest.
     int GetLiveGeometryCount() const { return m_liveGeometry; }
     int GetLiveTextureCount() const { return m_liveTextures; }
+    // Geometries that have static GPU buffers (the rest draw from transient ones).
+    int GetStaticGeometryCount() const { return static_cast<int>( m_staticGeometry ); }
+    // Frames a geometry has to last before it gets buffers of its own, and how many get them a frame.
+    static constexpr uint32_t kGeometrySettleFrames = 8;
+    static constexpr uint32_t kGeometryPromotionsPerFrame = 6;
+    // Runtime images holding a texture now (drawn within the last kRuntimeImageIdleFrames).
+    int GetHeldRuntimeImageCount() const;
+    // A runtime image nothing has drawn for this many frames gives its texture up; drawing it
+    // again asks for it again.
+    static constexpr uint32_t kRuntimeImageIdleFrames = 900;
 
 private:
+    // Geometry starts as a copy of its vertices, drawn from bgfx's transient buffers, and gets
+    // static buffers of its own only once it has lasted kGeometrySettleFrames. Geometry that is
+    // remade every frame (a fading document, a running timer's text) then never creates a GPU
+    // buffer: creating and destroying hundreds a frame cost tens of milliseconds on Vulkan.
     struct Geometry
     {
         bgfx::VertexBufferHandle Vertices = BGFX_INVALID_HANDLE;
         bgfx::IndexBufferHandle Indices = BGFX_INVALID_HANDLE;
         uint32_t IndexCount = 0;
+        uint32_t VertexCount = 0;
+        uint32_t Created = 0;
+        bool Live = false;
+        std::vector<Rml::Vertex> PendingVertices;
+        std::vector<uint32_t> PendingIndices;
     };
+    // Gives a settled geometry its static buffers (at most kGeometryPromotionsPerFrame a frame,
+    // so a page that appears at once doesn't create all of its buffers in one frame).
+    bool Promote( Geometry& InGeometry, bool InForce );
+    uint32_t m_promotedThisFrame = 0;
+    uint32_t m_staticGeometry = 0;
 
-    void SubmitGeometry( const Geometry& InGeometry, Rml::Vector2f InTranslation, bgfx::TextureHandle InTexture, uint64_t InState, uint32_t InStencil );
+    void SubmitGeometry( Geometry& InGeometry, Rml::Vector2f InTranslation, bgfx::TextureHandle InTexture, uint64_t InState, uint32_t InStencil );
     void ApplyTransform( Rml::Vector2f InTranslation );
 
     std::vector<Geometry> m_geometry;
@@ -69,6 +95,19 @@ private:
     // asset stays alive while the UI uses it.
     std::vector<bool> m_externalTextures;
     std::map<uint32_t, SharedPtr<Moonlight::Texture>> m_externalAssets;
+    // Runtime images (an <img> whose src ends "#image-<size>"): decoded in the background,
+    // not drawn until they arrive, and let go once nothing has drawn them for a while.
+    struct RuntimeImageSlot
+    {
+        std::string Image;
+        uint32_t MaxSize = 0;
+        bool Mips = true;
+        SharedPtr<Moonlight::Texture> Texture;
+        uint32_t LastDrawn = 0;
+    };
+    SharedPtr<Moonlight::Texture> RequestRuntimeImage( const RuntimeImageSlot& InSlot ) const;
+    std::map<uint32_t, RuntimeImageSlot> m_runtimeImages;
+    uint32_t m_frame = 0;
     std::vector<uint32_t> m_freeTextures;
 
     bgfx::VertexLayout m_layout;

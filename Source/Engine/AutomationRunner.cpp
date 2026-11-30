@@ -23,7 +23,7 @@ namespace
 bool AutomationRunner::IsUnattendedRun()
 {
     return CommandLine::Has( "--frames" ) || CommandLine::Has( "--screenshot" ) || CommandLine::Has( "--perf-report" )
-        || CommandLine::Has( "--trace" ) || CommandLine::Has( "--editor-exec" ) || CommandLine::Has( "--transient" );
+        || CommandLine::Has( "--trace" ) || CommandLine::Has( "--frame-log" ) || CommandLine::Has( "--editor-exec" ) || CommandLine::Has( "--transient" );
 }
 
 
@@ -35,8 +35,14 @@ void AutomationRunner::Init()
     m_sequenceEvery = CommandLine::GetInt( "--screenshot-every", 0 );
     m_perfReportPath = CommandLine::GetString( "--perf-report" );
     m_tracePath = CommandLine::GetString( "--trace" );
+    m_frameLogPath = CommandLine::GetString( "--frame-log" );
+    if( !m_frameLogPath.empty() )
+    {
+        // Per-view GPU times need bgfx's profiler queries.
+        FrameStats::Get().DetailedGpuTimings = true;
+    }
 
-    m_isActive = m_targetFrames > 0 || !m_screenshotPath.empty() || !m_perfReportPath.empty() || !m_tracePath.empty();
+    m_isActive = m_targetFrames > 0 || !m_screenshotPath.empty() || !m_perfReportPath.empty() || !m_tracePath.empty() || !m_frameLogPath.empty();
     if( m_isActive )
     {
         m_frameTimes.reserve( m_targetFrames > 0 ? m_targetFrames : 4096 );
@@ -91,6 +97,24 @@ bool AutomationRunner::OnFrameEnd( BGFXRenderer& renderer, double frameMilliseco
         m_frameTimes.push_back( frameMilliseconds );
         AccumulateJobStats( FrameStats::Get().GetJobStats(), frameMilliseconds );
         m_textureCameraRenders += FrameStats::Get().GetRenderStats().TextureCameras;
+        if( !m_frameLogPath.empty() )
+        {
+            // The renderer's numbers are the frame bgfx just finished (GPU times a frame or two older).
+            const FrameStats::RenderStats& render = FrameStats::Get().GetRenderStats();
+            char line[160];
+            std::snprintf( line, sizeof( line ), "%llu,%.3f,%.3f,%.3f,%u,%llu,", static_cast<unsigned long long>( m_frameIndex ), frameMilliseconds,
+                render.GpuMilliseconds, render.RenderThreadMilliseconds, render.DrawCalls, static_cast<unsigned long long>( render.Triangles ) );
+            std::string text = line;
+            for( const FrameStats::GpuView& view : render.Views )
+            {
+                if( view.CpuMilliseconds >= 0.05 || view.GpuMilliseconds >= 0.05 )
+                {
+                    std::snprintf( line, sizeof( line ), "%s=%.2f/%.2f;", view.Name.c_str(), view.CpuMilliseconds, view.GpuMilliseconds );
+                    text += line;
+                }
+            }
+            m_frameLog.push_back( std::move( text ) );
+        }
     }
 
     if( m_targetFrames <= 0 || m_frameIndex < static_cast<uint64_t>( m_targetFrames ) )
@@ -138,6 +162,22 @@ void AutomationRunner::Shutdown()
     {
         WritePerfReport();
     }
+    if( !m_frameLogPath.empty() )
+    {
+        WriteFrameLog();
+    }
+}
+
+
+void AutomationRunner::WriteFrameLog() const
+{
+    std::ofstream out( m_frameLogPath );
+    out << "frame,frame_ms,gpu_ms,submit_ms,draws,triangles,views(name=cpu_ms/gpu_ms)\n";
+    for( const std::string& line : m_frameLog )
+    {
+        out << line << "\n";
+    }
+    CLog::Log( CLog::LogType::Info, "Wrote frame log: " + m_frameLogPath );
 }
 
 

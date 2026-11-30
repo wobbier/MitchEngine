@@ -346,6 +346,12 @@ std::string Input::GetGamepadName( int InSlot ) const
 }
 
 
+GamepadKind Input::GetGamepadKind( int InSlot ) const
+{
+    return Gamepads::Get().GetKind( InSlot );
+}
+
+
 bool Input::IsGamepadButtonDown( GamepadButton InButton, int InSlot ) const
 {
     return InSlot >= 0 && InSlot < kMaxGamepads && m_devices.Gamepads[InSlot].Buttons[static_cast<size_t>( InButton )];

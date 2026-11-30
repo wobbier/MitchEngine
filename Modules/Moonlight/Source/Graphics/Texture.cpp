@@ -1,4 +1,5 @@
 #include <algorithm>
+#include <cstdio>
 #include <cstring>
 #include <iostream>
 #include <fstream>
@@ -22,11 +23,13 @@
 #include <ImGuiTheme.h>
 #include "File.h"
 #include "Graphics/DefaultTextures.h"
+#include "Graphics/RuntimeImage.h"
 #include "Graphics/SpriteSheet.h"
 #include "Procedural/Tree/TreeTextures.h"
 #include <atomic>
 #include <limits>
 #include <mutex>
+#include <new>
 
 
 namespace
@@ -143,6 +146,26 @@ namespace Moonlight
         , m_wrapMode( mode )
     {
         //Load();
+        // A runtime image's path carries its options ("<image>#image-512-clamp").
+        bool outsideProject = false;
+        m_isRuntimeImage = ParseRuntimeImagePath( InFilePath.FullPath, m_runtimeImageSource, m_runtimeImageOptions, &outsideProject );
+        if( m_isRuntimeImage )
+        {
+            // The image is read by its project path, so mounts, paks and files that arrive later
+            // all answer; a file outside the project is read by the full path it was named with.
+            std::string local;
+            RuntimeImageOptions unused;
+            if( !outsideProject && ParseRuntimeImagePath( InFilePath.GetLocalPathString(), local, unused ) )
+            {
+                m_runtimeImageSource = local;
+            }
+            m_wrapMode = m_runtimeImageOptions.Wrap;
+            // The placeholder's size, until the image's own is known.
+            mWidth = 1;
+            mHeight = 1;
+            m_mips = 1;
+            ShowPlaceholder();
+        }
     }
 
     Texture::~Texture()
@@ -152,11 +175,7 @@ namespace Moonlight
             bimg::imageFree( m_pendingImage );
         }
         DestroyRenderTarget();
-        if( bgfx::isValid( TexHandle ) && IsGpuAlive() )
-        {
-            bgfx::destroy( TexHandle );
-        }
-        TexHandle = BGFX_INVALID_HANDLE;
+        ReleaseHandle();
     }
 
     bool Texture::Load()
@@ -171,8 +190,273 @@ namespace Moonlight
     }
 
 
+    bool Texture::SupportsAsyncReload() const
+    {
+        // Cooked and render textures reload through Reload(), which knows what to keep.
+        return m_isRuntimeImage;
+    }
+
+
+    std::size_t Texture::GetPendingUploadBytes() const
+    {
+        // Runtime images tend to arrive many at once, so their uploads are spread over frames.
+        // Cooked textures aren't budgeted: a scene's textures stream in as before.
+        return m_isRuntimeImage && m_pendingImage ? m_pendingImage->m_size : 0;
+    }
+
+
+    void Texture::ReleaseHandle()
+    {
+        if( bgfx::isValid( TexHandle ) && m_ownsHandle && IsGpuAlive() )
+        {
+            bgfx::destroy( TexHandle );
+        }
+        TexHandle = BGFX_INVALID_HANDLE;
+        m_ownsHandle = true;
+    }
+
+
+    void Texture::ShowPlaceholder()
+    {
+        if( !m_isRuntimeImage || bgfx::isValid( TexHandle ) || !IsGpuAlive() )
+        {
+            return;
+        }
+        // Shared with every other texture that is waiting: borrowed, never destroyed from here.
+        const bgfx::TextureHandle grey = GetDefaultTexture( DefaultTexture::Gray );
+        if( bgfx::isValid( grey ) )
+        {
+            TexHandle = grey;
+            m_ownsHandle = false;
+            // Materials hash the handle into their batch keys (ME-399).
+            MaterialRevision::MarkExternalChange();
+        }
+    }
+
+
+    std::string Texture::MakeRuntimeImagePath( const Path& InImage, const RuntimeImageOptions& InOptions )
+    {
+        if( InImage.FullPath.empty() )
+        {
+            return {};
+        }
+        const uint32_t maxSize = InOptions.MaxSize == 0 || InOptions.MaxSize > RuntimeImage::kMaxTextureSide ? RuntimeImage::kMaxTextureSide : InOptions.MaxSize;
+        std::string path = InImage.FullPath + "#image-" + std::to_string( maxSize );
+        switch( InOptions.Wrap )
+        {
+        case WrapMode::Clamp: path += "-clamp"; break;
+        case WrapMode::Decal: path += "-decal"; break;
+        case WrapMode::Mirror: path += "-mirror"; break;
+        case WrapMode::Wrap:
+        default:
+            break;
+        }
+        if( !InOptions.Mips )
+        {
+            path += "-nomips";
+        }
+        if( InOptions.Premultiply )
+        {
+            path += "-premul";
+        }
+        // The cache keys resources by their project-local path, which for a file outside the
+        // project is only its tail from "Assets" on. When that tail names some other file (or
+        // none), a tag made from the full path keeps the two apart.
+        const std::string local = InImage.GetLocalPathString();
+        if( local != InImage.FullPath && Path( local ).FullPath != InImage.FullPath )
+        {
+            uint32_t hash = 2166136261u;
+            for( const char c : InImage.FullPath )
+            {
+                hash = ( hash ^ static_cast<uint8_t>( c ) ) * 16777619u;
+            }
+            char tag[16];
+            std::snprintf( tag, sizeof( tag ), "-h%08x", static_cast<unsigned int>( hash ) );
+            path += tag;
+        }
+        return path;
+    }
+
+
+    bool Texture::ParseRuntimeImagePath( const std::string& InPath, std::string& OutImage, RuntimeImageOptions& OutOptions, bool* OutOutsideProject )
+    {
+        static const std::string kMarker = "#image-";
+        const size_t marker = InPath.rfind( kMarker );
+        if( marker == std::string::npos || marker == 0 )
+        {
+            return false;
+        }
+        RuntimeImageOptions options;
+        bool sized = false;
+        bool tagged = false;
+        size_t at = marker + kMarker.size();
+        while( at <= InPath.size() )
+        {
+            const size_t end = std::min( InPath.find( '-', at ), InPath.size() );
+            const std::string word = InPath.substr( at, end - at );
+            if( !sized )
+            {
+                // The size comes first and is required: digits only.
+                if( word.empty() || word.size() > 6 || word.find_first_not_of( "0123456789" ) != std::string::npos )
+                {
+                    return false;
+                }
+                options.MaxSize = static_cast<uint32_t>( std::stoul( word ) );
+                sized = true;
+            }
+            else if( word == "clamp" )
+            {
+                options.Wrap = WrapMode::Clamp;
+            }
+            else if( word == "decal" )
+            {
+                options.Wrap = WrapMode::Decal;
+            }
+            else if( word == "mirror" )
+            {
+                options.Wrap = WrapMode::Mirror;
+            }
+            else if( word == "nomips" )
+            {
+                options.Mips = false;
+            }
+            else if( word == "premul" )
+            {
+                options.Premultiply = true;
+            }
+            else if( word.size() == 9 && word[0] == 'h' )
+            {
+                // The tag MakeRuntimeImagePath adds for a file outside the project.
+                tagged = true;
+            }
+            at = end + 1;
+        }
+        if( !sized )
+        {
+            return false;
+        }
+        if( options.MaxSize == 0 || options.MaxSize > RuntimeImage::kMaxTextureSide )
+        {
+            options.MaxSize = RuntimeImage::kMaxTextureSide;
+        }
+        OutImage = InPath.substr( 0, marker );
+        OutOptions = options;
+        if( OutOutsideProject )
+        {
+            *OutOutsideProject = tagged;
+        }
+        return true;
+    }
+
+
+    SharedPtr<Texture> Texture::LoadRuntimeImage( const Path& InImage, const RuntimeImageOptions& InOptions )
+    {
+        const std::string path = MakeRuntimeImagePath( InImage, InOptions );
+        if( path.empty() )
+        {
+            return nullptr;
+        }
+        ResourceCache& cache = ResourceCache::GetInstance();
+        SharedPtr<Texture> texture = cache.GetAsync<Texture>( Path( path ) );
+        if( texture && texture->HasLoadFailed() )
+        {
+            // Not there or not whole last time (a download in progress): look again.
+            cache.ReloadAsync( texture );
+        }
+        return texture;
+    }
+
+
+    bool Texture::LoadRuntimeImagePixels()
+    {
+        // Resolved now, not when it was requested: the file may have arrived since.
+        const Path source( m_runtimeImageSource );
+        std::vector<uint8_t> bytes;
+        std::string error;
+        VfsFileStream stream;
+        const bool readable = source.Exists && !source.IsFolder && stream.Open( source );
+        const uint64_t fileBytes = readable ? stream.Size() : 0;
+        stream.Close();
+        if( readable && fileBytes > RuntimeImage::kMaxFileBytes )
+        {
+            error = "the file is " + std::to_string( fileBytes / ( 1024u * 1024u ) ) + " MiB; image files may be " + std::to_string( RuntimeImage::kMaxFileBytes / ( 1024u * 1024u ) ) + " MiB";
+        }
+        else if( readable )
+        {
+            // The read and the decode allocate by the megabyte, and a loader thread has nobody
+            // to catch for it.
+            try
+            {
+                if( VFS::Get().ReadBytes( source, bytes ) )
+                {
+                    m_pendingImage = RuntimeImage::Decode( bytes.data(), bytes.size(), m_runtimeImageOptions.MaxSize, m_runtimeImageOptions.Mips, error );
+                }
+                else
+                {
+                    error = "the file can't be read";
+                }
+            }
+            catch( const std::bad_alloc& )
+            {
+                m_pendingImage = nullptr;
+                error = "out of memory";
+            }
+            if( m_pendingImage )
+            {
+                if( m_runtimeImageOptions.Premultiply && m_pendingImage->m_format == bimg::TextureFormat::RGBA8 )
+                {
+                    // Every mip, in place: the chain is one run of RGBA8 texels.
+                    uint8_t* pixels = static_cast<uint8_t*>( m_pendingImage->m_data );
+                    for( uint32_t i = 0; i + 3 < m_pendingImage->m_size; i += 4 )
+                    {
+                        const uint32_t alpha = pixels[i + 3];
+                        if( alpha != 255 )
+                        {
+                            pixels[i + 0] = static_cast<uint8_t>( pixels[i + 0] * alpha / 255 );
+                            pixels[i + 1] = static_cast<uint8_t>( pixels[i + 1] * alpha / 255 );
+                            pixels[i + 2] = static_cast<uint8_t>( pixels[i + 2] * alpha / 255 );
+                        }
+                    }
+                }
+                return true;
+            }
+        }
+        else
+        {
+            // A cooked build ships an image some scene uses as its .dds only (the source answers
+            // Exists, but has no bytes). Use that; FinishAsyncLoad applies MaxSize through its mips.
+            const Path compiled( m_runtimeImageSource + ".dds" );
+            if( compiled.Exists && VFS::Get().ReadBytes( compiled, bytes ) && !bytes.empty() )
+            {
+                m_pendingImage = bimg::imageParse( Moonlight::getDefaultAllocator(), bytes.data(), static_cast<uint32_t>( bytes.size() ) );
+                if( m_pendingImage )
+                {
+                    return true;
+                }
+                error = "its cooked .dds can't be read";
+            }
+            else
+            {
+                error = source.Exists ? "the file can't be read" : "the file doesn't exist";
+            }
+        }
+        CLog::Log( CLog::LogType::Error, "Runtime image " + m_runtimeImageSource + ": " + error );
+        return false;
+    }
+
+
     bool Texture::LoadAsync()
     {
+        // Pixels a cancelled load left behind (decoded, never uploaded) go before a new attempt.
+        if( m_pendingImage )
+        {
+            bimg::imageFree( m_pendingImage );
+            m_pendingImage = nullptr;
+        }
+        if( m_isRuntimeImage )
+        {
+            return LoadRuntimeImagePixels();
+        }
         // Generated sub-assets ("<tree>.mtree#bark-color") are baked from their recipe, not read.
         const std::string local = FilePath.GetLocalPathString();
         const size_t tree = local.find( ".mtree#" );
@@ -246,10 +530,17 @@ namespace Moonlight
         else if( m_wrapMode == WrapMode::Mirror )
             m_flags |= BGFX_SAMPLER_U_MIRROR | BGFX_SAMPLER_V_MIRROR;
         // A size cap starts the upload at the first mip that fits (single 2D images with mips).
-        uint8_t skip = 0;
-        if( s_maxUploadSize > 0 && imageContainer->m_numLayers == 1 && !imageContainer->m_cubeMap && imageContainer->m_depth <= 1 )
+        // A runtime image read from its cooked .dds gets its own MaxSize the same way (one decoded
+        // from the image file already fits it).
+        uint32_t maxSize = s_maxUploadSize;
+        if( m_isRuntimeImage && ( maxSize == 0 || m_runtimeImageOptions.MaxSize < maxSize ) )
         {
-            while( skip + 1 < imageContainer->m_numMips && std::max( imageContainer->m_width >> skip, imageContainer->m_height >> skip ) > s_maxUploadSize )
+            maxSize = m_runtimeImageOptions.MaxSize;
+        }
+        uint8_t skip = 0;
+        if( maxSize > 0 && imageContainer->m_numLayers == 1 && !imageContainer->m_cubeMap && imageContainer->m_depth <= 1 )
+        {
+            while( skip + 1 < imageContainer->m_numMips && std::max( imageContainer->m_width >> skip, imageContainer->m_height >> skip ) > maxSize )
             {
                 ++skip;
             }
@@ -265,6 +556,7 @@ namespace Moonlight
         m_mips = static_cast<uint8_t>( imageContainer->m_numMips - skip );
         if( !IsGpuAlive() )
         {
+            m_hasImage = true;
             bimg::imageFree( imageContainer );
             return true;
         }
@@ -284,6 +576,9 @@ namespace Moonlight
             const uint8_t* data = skip > 0 ? firstMip.m_data : static_cast<const uint8_t*>( imageContainer->m_data );
             const uint32_t size = imageContainer->m_size - static_cast<uint32_t>( data - static_cast<const uint8_t*>( imageContainer->m_data ) );
             const bgfx::Memory* mem = bgfx::makeRef( data, size, ImageReleaseCb, imageContainer );
+            // The placeholder is only borrowed; an image loaded before (ReloadAsync) is replaced.
+            ReleaseHandle();
+            m_hasImage = true;
             TexHandle = bgfx::createTexture2D( static_cast<uint16_t>( mWidth ), static_cast<uint16_t>( mHeight ), 1 < m_mips, imageContainer->m_numLayers, bgfx::TextureFormat::Enum( imageContainer->m_format ), m_flags, mem );
             // Materials hash the handle into their batch keys (ME-399).
             MaterialRevision::MarkExternalChange();
@@ -318,22 +613,20 @@ namespace Moonlight
         }
         if( bgfx::isValid( TexHandle ) )
         {
-            bgfx::destroy( TexHandle );
-            TexHandle = BGFX_INVALID_HANDLE;
+            ReleaseHandle();
             MaterialRevision::MarkExternalChange();
         }
+        m_hasImage = false;
         Load();
+        // A runtime image that can't be read any more is grey again.
+        ShowPlaceholder();
     }
 
 
     bool Texture::CreateRenderTarget()
     {
         DestroyRenderTarget();
-        if( bgfx::isValid( TexHandle ) && IsGpuAlive() )
-        {
-            bgfx::destroy( TexHandle );
-        }
-        TexHandle = BGFX_INVALID_HANDLE;
+        ReleaseHandle();
         // Materials hash the handle into their batch keys (ME-399).
         MaterialRevision::MarkExternalChange();
 

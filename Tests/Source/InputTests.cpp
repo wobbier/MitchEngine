@@ -91,6 +91,22 @@ TEST_CASE( "Input: control paths parse, and display for prompts" )
     CHECK( actions.GetBindingDisplay( "Jump", 1 ) == "Gamepad South" );
 }
 
+TEST_CASE( "Input: instrument controllers are told from standard pads" )
+{
+    // By USB id, whatever the device calls itself.
+    CHECK( GamepadKindFor( 0x1430, 0x4748, "Xbox 360 Controller" ) == GamepadKind::Guitar );
+    CHECK( GamepadKindFor( 0x1bad, 0x0003, "" ) == GamepadKind::DrumKit );
+    // By name, in any case, for ids nobody listed.
+    CHECK( GamepadKindFor( 0, 0, "Some Brand GUITAR Controller" ) == GamepadKind::Guitar );
+    CHECK( GamepadKindFor( 0, 0, "Wireless Drum Kit" ) == GamepadKind::DrumKit );
+    // Everything else is a standard pad.
+    CHECK( GamepadKindFor( 0x045e, 0x028e, "Xbox 360 Controller" ) == GamepadKind::Standard );
+    CHECK( GamepadKindFor( 0, 0, "" ) == GamepadKind::Standard );
+    CHECK( std::string( GamepadKindName( GamepadKind::Guitar ) ) == "Guitar" );
+    CHECK( GamepadState().Kind == GamepadKind::Standard );
+}
+
+
 TEST_CASE( "Input: buttons press, hold and release across frames" )
 {
     InputActionSystem actions;

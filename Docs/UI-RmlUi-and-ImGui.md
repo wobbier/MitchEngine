@@ -53,7 +53,13 @@ flowchart LR
 ### Input, navigation, text scale, localization
 
 - Mouse, wheel, keyboard and synthesized text input feed the context each update while a document is visible (`WantsMouse()` tells game input to yield). In the editor, mouse positions map from the window into the game view.
-- The gamepad navigates: the dpad moves focus through the documents' `nav`/`tab-index` properties and South activates. `input-press Gamepad/DPadDown` (or `Key/Tab`, `Key/Down`, ...) and `ui-assert-focused` drive it from flows.
+- The gamepad navigates: the dpad moves focus through the documents' `nav`/`tab-index` properties, South activates and East is Back. `input-press Gamepad/DPadDown` (or `Key/Tab`, `Key/Down`, `Back`, ...) and `ui-assert-focused` drive it from flows.
+- **Navigation from any device** goes through `RmlUiCore::InjectUiNav( UiNavAction )` (`Up`, `Down`, `Left`, `Right`, `Accept`, `Back`): the gamepad uses it, and a game feeds its own devices (a MIDI kit, a dance mat) the same way. Nothing is injected while a "press a key" rebind owns the input or the UI is hidden (Alt+Z).
+  - **A pad that is playing** (a guitar controller mid-song: its frets and strum bar are South, East and the dpad) must not walk the menu: `RmlUiCore::SetGamepadNavEnabled( false )` stops the gamepad's own navigation until it is set again. Held buttons stay tracked, so turning it back on fires nothing for a button already down. `InjectUiNav` still works.
+  - **Back is a signal, not a key.** `RmlUiCore::WasUiBackPressed()` is true for one frame: for the rest of the frame a Back was injected in, and for the frame after the gamepad's East. Pages read it beside their own Escape key; RmlUi has no "back" of its own.
+  - **A first press lands the focus.** RmlUi ignores arrow keys while nothing is focused. An injected arrow or Accept with no usable focus (none, hidden, or left on a container after a `data-if` swapped the focused element out) focuses an element instead of moving: in the topmost shown document that has one, the first focusable element carrying an `autofocus` attribute, else the first in document order. `data-attrif-autofocus="..."` moves that landing spot with the view model.
+  - **Text fields don't hold the focus.** A one-line text input takes Up and Down for its caret; injected Up and Down skip it and move the focus from the field by its `nav` property (give inputs `nav: auto`). Left and Right still move the caret, and a horizontal slider still takes them for its value.
+  - Keys typed on the keyboard are not changed by any of this: they go to RmlUi as before.
 - Text scales through dp units (`SetTextScale`, the context's density-independent pixel ratio; `ui-set-text-scale`).
 - `SetLanguage( "es" )` loads `Assets/UI/Strings/es.json` and reloads documents; exact-match keys translate through `TranslateString`. Extra glyph coverage loads from `Assets/Fonts/Fallback/`.
 - The UI's requested cursor applies through SDL. The RmlUi debugger toggles on **F7** outside retail.
@@ -163,7 +169,7 @@ value named `size` can't be used in `data-style-*` (the strip uses `fontsize`).
 
 ### Engine-native elements (UI-8)
 
-`Source/UI/Rml/RmlElements.cpp` registers three elements with RmlUi's factory:
+`Source/UI/Rml/RmlElements.cpp` registers these elements with RmlUi's factory:
 
 | Element | Shows |
 |---------|-------|
@@ -171,11 +177,40 @@ value named `size` can't be used in `data-style-*` (the strip uses `fontsize`).
 | `<sprite anim="Assets/X_Walk.spriteanim" fps="12"/>` | A flipbook (a `.spriteanim`), looping on the UI clock (simulated time, so captures repeat). `fps` overrides the file's rate |
 | `<viewport src="Assets/Textures/RenderTexture/Feed.rendertexture"/>` | A render texture's live image, for minimaps and character previews; a camera renders into it (`Docs/Rendering-Pipeline.md`, Render textures) |
 | `<input-glyph action="Jump" index="0"/>` | The action's binding as text, such as a key cap. It follows rebinds, and the text is data, not translated |
+| `<scroll-view model="hud" top="list_top" height="list_height">` | A box that writes where it is scrolled to into a view model (Long lists, below) |
 
 - **Sizing:** sprites and viewports size themselves from the region or the texture; CSS `width` and `height` override. Paths are project paths (`Assets/...`, `Engine/Assets/...`), not relative to the document.
 - **Render textures:** `RmlRenderInterface::LoadTexture` maps a `.rendertexture` source to the render texture's own target. The asset owns that target, so RmlUi never destroys it, and it's read from the asset at draw time, so a resized or reloaded target keeps showing. The UI draws before the cameras, so a viewport shows the feed's previous frame.
 - **Proof:** the UITest capture (`Assets/Scenes/Tests/Reference/UITest.png`) shows a viewport fed by a camera filming a spinning cube, the coin sprite, the hero's walk flipbook and the Jump key cap.
 - **Not done:** device glyphs (Xbox / PlayStation / Deck icons; PLAY-8) and the ShaderGraph UI target. See the follow-up issue.
+
+### Images decoded in the background, and long lists
+
+> Added 2026-11-28 against engine commit c0a89290 plus this change. Measured on a game's 270-row song list (Profile build, headless): the page loaded in 0.02 s instead of 1.40 s, and `Rml::Context::Update` on a hovered row went from a median 12.4 ms to 1.6 ms. Arrow-key navigation through a windowed list has not been tried.
+
+**Geometry that changes every frame.** RmlUi remakes an element's geometry whenever its look changes, and a document fading in (`opacity` on its body) remakes all of it every frame of the fade. `RmlRenderInterface::CompileGeometry` therefore only keeps a copy of the vertices. A geometry is drawn from bgfx's transient buffers until it has lasted `kGeometrySettleFrames` (8), and then gets static buffers of its own, at most `kGeometryPromotionsPerFrame` (6) a frame (`Promote`; `GetStaticGeometryCount`). When the frame's transient buffers are full it is promoted at once. Before this (2026-11-28) every compile created a vertex and an index buffer: a 0.35 s fade of a page of about 190 geometries made the frame flip 25 to 75 ms longer on Vulkan (an RTX 4090, 5120x1440), every frame of the fade; after, those frames are within the run's noise.
+
+**`<img>` runtime images.** An ordinary `<img src="img/Logo.png">` is read and decoded whole, on the main thread, the first time the document is laid out (RmlUi asks every image for its size then, on screen or not). A page of covers, avatars or downloaded pictures should name them as runtime images instead: `src="/Assets/Covers/Album.png#image-128"` (`Texture::LoadRuntimeImage`, `Docs/Resources-and-Assets.md`, Runtime images).
+
+- `RmlRenderInterface::LoadTexture` reads only the file's header (for the element's size: the image's shape fitted to the size asked for) and queues the decode on a loader thread, scaled to that size with mips.
+- Until it arrives nothing is drawn, so what is behind the element shows. Put a placeholder under it if one is wanted.
+- The interface asks for the image premultiplied and clamped (`RuntimeImageOptions::Premultiply`), so it is a different cache entry from a material's copy of the same file. `-nomips` in the source is kept; other words are ignored.
+- An image nothing has drawn for `RmlRenderInterface::kRuntimeImageIdleFrames` (900) frames gives its texture up, and asks for it again when it is next drawn. A hidden document or a list scrolled past holds no pixels.
+- The source has to be a project path with a leading `/` (or an absolute path). A document-relative one goes through RmlUi's URL handling, which drops the `#`. Only `.png` and `.jpg`.
+
+**Long lists.** Layout belongs to the whole document: one changed text anywhere lays every element out again, and every element is visited each frame. A `data-for` over hundreds of rows therefore costs milliseconds per frame and per change. Keep only the rows in view:
+
+```html
+<scroll-view model="hud" top="list_top" height="list_height" style="display: block; overflow-y: auto;">
+    <div style="display: block; position: relative;" data-style-height="list_total">
+        <div class="slot" data-for="row : rows" data-style-top="row.top">...</div>
+    </div>
+</scroll-view>
+```
+
+- `<scroll-view>` (`ScrollViewElement`) is a plain element. Each update it writes its scroll offset and its own height, in dp, to the named model's `top` and `height` values when they change. Set both values before the document loads (a value first set later reloads it).
+- The script keeps `rows` as a fixed pool of slots (the view's height in rows plus a few either side), gives the inner box the full run's height (`list_total`, a string such as `"21600dp"`), and gives each slot the `top` of the item it shows, absolutely positioned. Put item k on slot `k mod pool`: scrolling one row then rebinds one slot, and an element keeps its item (hover, focus) while it is in view.
+- The offset the script reads is a frame old, so keep a few rows of overscan.
 
 ### The Game View's mouse (ME-262)
 
@@ -194,7 +229,7 @@ In the editor the game's UI reads ImGui's absolute mouse (`io.MousePos`, so a Ga
 ### Migrating Ultralight pages
 
 - **Scenes:** a saved `BasicUIView` loads as a `UIDocument` pointing at the same path with `.rml` instead of `.html` (`SceneSerializer::UpgradeComponent`; re-saving writes the new form). Write that `.rml` next to the old page.
-- **Markup:** RmlUi has no default stylesheet (block elements need `display: block`), no JavaScript, and no `<script>`. Images resolve relative to the document.
+- **Markup:** RmlUi has no default stylesheet (block elements need `display: block`), no JavaScript, and no `<script>`. Images resolve relative to the document. (They are decoded on the main thread unless named as runtime images: Images decoded in the background, above.)
 - **Logic:** JS functions become view-model values the script sets (`setCredits(n)` becomes `slots.Set("credits", n)` plus `{{ credits }}`). Timers and animations move into the script's `OnUpdate` or into RCSS `@keyframes`/transitions. The `PlaySound`/`LoadScene`/`Quit` globals became the inline actions above.
 - **C#:** the `BasicUIView` script class is gone. Its `BasicUIView_ExecuteJS` ABI slot stays (order is the ABI) as a stub that warns once.
 - **C++:** subclasses of `BasicUIView` (`OnUILoad` + `BindJSCallback`) port to inline actions or a model; the game's `MenuController` and the template's `ExampleMenuController` were deleted that way.

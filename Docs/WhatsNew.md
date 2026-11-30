@@ -2,6 +2,29 @@
 
 > Shown by Help > What's New, and once by itself whenever this page changes (ED-3). Newest first.
 
+## Late November 2026: guitars, drum kits and wheels
+
+- `Input::GetGamepadKind( slot )` tells a guitar, drum kit, wheel, arcade stick, flight stick or dance pad from a standard pad. They still read as pads: a guitar's frets are the face buttons and its strum bar is the dpad.
+- `RmlUiCore::SetGamepadNavEnabled( false )` stops a pad navigating the game UI while it is being played.
+
+## Late November 2026: menus from any controller
+
+- Gamepad East is Back in the game UI: `RmlUiCore::WasUiBackPressed()` is true for a frame, for your pages to read beside Escape.
+- `RmlUiCore::InjectUiNav` drives the UI from any device you read yourself (a MIDI kit, a dance mat): up, down, left, right, accept and back.
+- The first dpad press on a page with nothing focused now focuses something (an `autofocus` element first) instead of doing nothing, and Up/Down no longer get stuck in a text field.
+- `input-press Back` in editor flows.
+
+## Late November 2026: long UI lists without the lag
+
+- UI images can load in the background: `<img src="/Assets/Covers/Album.png#image-128">` decodes off the main thread at the size you ask for, and gives its memory back when it is off screen. A plain `<img>` still decodes the whole file up front.
+- UI that fades or changes every frame no longer creates GPU buffers each frame (it stuttered on Vulkan).
+- `--frame-log file.csv` writes each frame's time, GPU time, draw calls and per-view times.
+- `<scroll-view>` tells your view model where a list is scrolled to, so a long list can keep only the rows in view (UI docs: Long lists).
+
+## Late November 2026: images without a cook
+
+- Runtime images: `Texture::LoadRuntimeImage` puts a .png or .jpg that was never cooked (a download, a file the player picked) on a material, in every build including shipped ones. It decodes in the background, scales to the size you ask for, builds mips, and shows grey until the image is ready.
+
 ## Late November 2026: smooth UI edges
 
 - The game UI is multisampled (4x by default), so rotated and transformed boxes and borders no longer stair-step. Players set it with `Graphics.UIAntialiasing`; in the editor it is Game UI MSAA on the RenderCore.

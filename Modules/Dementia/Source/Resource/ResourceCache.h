@@ -47,12 +47,27 @@ public:
     SharedPtr<T> GetAsync( const Path& InFilePath, Args&& ... args );
 
     // Main thread: finishes the async loads whose background part is done, for up to InBudgetMs
-    // (always at least one). Returns how many finished.
+    // and up to the upload budget (always at least one). Returns how many finished.
     int PumpAsyncLoads( double InBudgetMs = 2.0 );
+    // How many bytes of GPU uploads (Resource::GetPendingUploadBytes) one PumpAsyncLoads may
+    // finish: a budgeted load that would go over waits for the next pump (the first one always
+    // goes through), so a burst of them spreads over frames instead of uploading in one. Loads
+    // that report no size aren't held back and finish past the waiting ones. 0: no limit.
+    // Main thread.
+    void SetAsyncUploadBudget( std::size_t InBytes );
+    std::size_t GetAsyncUploadBudget() const;
+    static constexpr std::size_t kDefaultAsyncUploadBudget = 8u * 1024u * 1024u;
     // Finishes every async load, helping with the queued ones (loading screens, deterministic runs).
     void WaitForAsyncLoads();
     // Finishes this resource's async load now (no-op unless it's loading).
     void CompleteLoad( const SharedPtr<Resource>& InResource );
+    // Main thread: loads InResource again in the background, on the same object, so whoever holds
+    // it sees the result. For resources that allow it (Resource::SupportsAsyncReload: runtime
+    // images): a load that failed (a file that wasn't there yet) is tried again, and a loaded
+    // resource picks up its changed file, keeping what it has until the new load finishes and
+    // when that fails. IsLoading() is true in between. Nothing is cooked. False (nothing queued)
+    // while it's still loading, or when the resource can't.
+    bool ReloadAsync( const SharedPtr<Resource>& InResource );
     // Async loads not finished yet.
     std::size_t GetPendingLoadCount() const;
 
@@ -128,6 +143,7 @@ private:
     // Seconds (steady clock) at which each entry became unreferenced; absent while referenced.
     std::map<std::string, double> m_unreferencedSince;
     float m_keepAliveSeconds = 15.f;
+    std::size_t m_asyncUploadBudget = kDefaultAsyncUploadBudget;
     double m_lastCollectTime = 0.0;
     mutable std::recursive_mutex m_mutex;
 

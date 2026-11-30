@@ -388,17 +388,33 @@ int ResourceCache::PumpAsyncLoads( double InBudgetMs )
     OPTICK_EVENT( "ResourceCache::PumpAsyncLoads" );
     const auto start = std::chrono::steady_clock::now();
     int finished = 0;
+    std::size_t uploadBytes = 0;
     while( true )
     {
         std::pair<SharedPtr<Resource>, bool> next;
         {
             std::lock_guard<std::mutex> lock( m_async->Mutex );
-            if( m_async->Done.empty() )
+            // The upload itself happens when the frame is rendered, outside the time measured
+            // here, so it's budgeted by size: a load that says what it uploads waits when it
+            // would take this pump over (the first such load always goes). Loads that report
+            // nothing aren't held back, and pass the ones that wait.
+            auto pick = m_async->Done.begin();
+            std::size_t bytes = 0;
+            for( ; pick != m_async->Done.end(); ++pick )
+            {
+                bytes = pick->second ? pick->first->GetPendingUploadBytes() : 0;
+                if( m_asyncUploadBudget == 0 || bytes == 0 || uploadBytes == 0 || uploadBytes + bytes <= m_asyncUploadBudget )
+                {
+                    break;
+                }
+            }
+            if( pick == m_async->Done.end() )
             {
                 break;
             }
-            next = std::move( m_async->Done.front() );
-            m_async->Done.pop_front();
+            uploadBytes += bytes;
+            next = std::move( *pick );
+            m_async->Done.erase( pick );
         }
         FinishAsyncLoad( next.first, next.second );
         ++finished;
@@ -489,6 +505,30 @@ void ResourceCache::CompleteLoad( const SharedPtr<Resource>& InResource )
         }
     }
     FinishAsyncLoad( InResource, backgroundSucceeded );
+}
+
+
+bool ResourceCache::ReloadAsync( const SharedPtr<Resource>& InResource )
+{
+    if( !InResource || InResource->IsLoading() || !InResource->SupportsAsyncLoad() || !InResource->SupportsAsyncReload() )
+    {
+        return false;
+    }
+    InResource->m_loadState = Resource::LoadState::Loading;
+    QueueAsyncLoad( InResource );
+    return true;
+}
+
+
+void ResourceCache::SetAsyncUploadBudget( std::size_t InBytes )
+{
+    m_asyncUploadBudget = InBytes;
+}
+
+
+std::size_t ResourceCache::GetAsyncUploadBudget() const
+{
+    return m_asyncUploadBudget;
 }
 
 

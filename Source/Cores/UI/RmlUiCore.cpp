@@ -614,17 +614,18 @@ void RmlUiCore::ProcessInput()
     // A "press a key" rebind owns the input until the frame after it ends.
     const bool held = RmlSettings::HoldsInput();
 
-    // Gamepad navigation: the dpad moves focus (the documents' nav properties), South activates.
+    // Gamepad navigation: the dpad moves focus (the documents' nav properties), South activates,
+    // East is Back.
     if( gameInput.IsGamepadConnected() )
     {
-        constexpr GamepadButton kNavButtons[5] = { GamepadButton::DPadUp, GamepadButton::DPadDown, GamepadButton::DPadLeft, GamepadButton::DPadRight, GamepadButton::South };
-        constexpr int kNavKeys[5] = { Rml::Input::KI_UP, Rml::Input::KI_DOWN, Rml::Input::KI_LEFT, Rml::Input::KI_RIGHT, Rml::Input::KI_RETURN };
-        for( int i = 0; i < 5; ++i )
+        constexpr GamepadButton kNavButtons[6] = { GamepadButton::DPadUp, GamepadButton::DPadDown, GamepadButton::DPadLeft, GamepadButton::DPadRight, GamepadButton::South, GamepadButton::East };
+        constexpr UiNavAction kNavActions[6] = { UiNavAction::Up, UiNavAction::Down, UiNavAction::Left, UiNavAction::Right, UiNavAction::Accept, UiNavAction::Back };
+        for( int i = 0; i < 6; ++i )
         {
             const bool down = gameInput.IsGamepadButtonDown( kNavButtons[i] );
-            if( down && !m_gamepadNavDown[i] && !held )
+            if( down && !m_gamepadNavDown[i] && m_gamepadNavEnabled )
             {
-                InjectUiKey( kNavKeys[i] );
+                InjectUiNav( kNavActions[i] );
             }
             m_gamepadNavDown[i] = down;
         }
@@ -953,10 +954,118 @@ void RmlUiCore::SetLanguage( const std::string& InCode )
 
 void RmlUiCore::InjectUiKey( int InKeyIdentifier, int InModifiers )
 {
-    if( m_context != nullptr )
+    if( m_context == nullptr )
     {
-        m_context->ProcessKeyDown( static_cast<Rml::Input::KeyIdentifier>( InKeyIdentifier ), InModifiers );
-        m_context->ProcessKeyUp( static_cast<Rml::Input::KeyIdentifier>( InKeyIdentifier ), InModifiers );
+        return;
+    }
+    const bool navigates = InKeyIdentifier == Rml::Input::KI_UP || InKeyIdentifier == Rml::Input::KI_DOWN
+        || InKeyIdentifier == Rml::Input::KI_LEFT || InKeyIdentifier == Rml::Input::KI_RIGHT
+        || InKeyIdentifier == Rml::Input::KI_RETURN;
+    if( navigates && InModifiers == 0 )
+    {
+        // Arrow keys do nothing with no focus to move from: land it first.
+        Rml::Element* focus = m_context->GetFocusElement();
+        // Nothing focused covers the leftovers too: when the focused element is hidden or
+        // removed (a panel swapped by data-if), the focus falls back to a container.
+        const bool focusUsable = focus != nullptr && focus != focus->GetOwnerDocument() && focus->IsVisible( true )
+            && focus->GetComputedValues().tab_index() == Rml::Style::TabIndex::Auto;
+        if( !focusUsable && FocusFirstElement() )
+        {
+            return;
+        }
+    }
+    // A one-line text field takes Up and Down for its caret, where they do nothing, and so would
+    // hold the focus for good. Navigation skips the field: the key goes to its parent, and the
+    // document moves the focus from the field by its nav property as it would for any element.
+    if( InModifiers == 0 && ( InKeyIdentifier == Rml::Input::KI_UP || InKeyIdentifier == Rml::Input::KI_DOWN ) )
+    {
+        Rml::Element* focus = m_context->GetFocusElement();
+        if( focus != nullptr && focus->GetTagName() == "input" && focus->GetParentNode() != nullptr )
+        {
+            const Rml::String type = focus->GetAttribute<Rml::String>( "type", "text" );
+            if( type == "text" || type == "password" )
+            {
+                Rml::Dictionary parameters;
+                parameters["key_identifier"] = InKeyIdentifier;
+                focus->GetParentNode()->DispatchEvent( Rml::EventId::Keydown, parameters );
+                return;
+            }
+        }
+    }
+    m_context->ProcessKeyDown( static_cast<Rml::Input::KeyIdentifier>( InKeyIdentifier ), InModifiers );
+    m_context->ProcessKeyUp( static_cast<Rml::Input::KeyIdentifier>( InKeyIdentifier ), InModifiers );
+}
+
+
+bool RmlUiCore::FocusFirstElement()
+{
+    // The topmost shown document that has something to focus; within it an autofocus element
+    // wins, else the first in document order.
+    for( int i = m_context->GetNumDocuments() - 1; i >= 0; --i )
+    {
+        Rml::ElementDocument* document = m_context->GetDocument( i );
+        if( document == nullptr || !document->IsVisible() )
+        {
+            continue;
+        }
+        Rml::Element* first = nullptr;
+        std::vector<Rml::Element*> pending = { document };
+        while( !pending.empty() )
+        {
+            Rml::Element* element = pending.back();
+            pending.pop_back();
+            if( element != document )
+            {
+                if( !element->IsVisible() )
+                {
+                    continue;
+                }
+                const bool focusable = element->GetComputedValues().tab_index() == Rml::Style::TabIndex::Auto
+                    && element->GetComputedValues().focus() == Rml::Style::Focus::Auto
+                    && !element->IsPseudoClassSet( "disabled" );
+                if( focusable )
+                {
+                    if( element->HasAttribute( "autofocus" ) )
+                    {
+                        first = element;
+                        break;
+                    }
+                    if( first == nullptr )
+                    {
+                        first = element;
+                    }
+                }
+            }
+            // Pushed in reverse, so the walk is in document order.
+            for( int child = element->GetNumChildren() - 1; child >= 0; --child )
+            {
+                pending.push_back( element->GetChild( child ) );
+            }
+        }
+        if( first != nullptr && first->Focus( true ) )
+        {
+            return true;
+        }
+    }
+    return false;
+}
+
+
+void RmlUiCore::InjectUiNav( UiNavAction InAction )
+{
+    // Not while a "press a key" rebind owns the input, nor while the UI is hidden.
+    if( RmlSettings::HoldsInput() || m_uiHidden )
+    {
+        return;
+    }
+    switch( InAction )
+    {
+    case UiNavAction::Up: InjectUiKey( Rml::Input::KI_UP ); break;
+    case UiNavAction::Down: InjectUiKey( Rml::Input::KI_DOWN ); break;
+    case UiNavAction::Left: InjectUiKey( Rml::Input::KI_LEFT ); break;
+    case UiNavAction::Right: InjectUiKey( Rml::Input::KI_RIGHT ); break;
+    case UiNavAction::Accept: InjectUiKey( Rml::Input::KI_RETURN ); break;
+    case UiNavAction::Back: m_backPressed = true; break;
     }
 }
 #endif
@@ -979,6 +1088,10 @@ void RmlUiCore::OnEntityRemoved( Entity& InEntity )
 void RmlUiCore::Update( const UpdateContext& inUpdateContext )
 {
 #if USING( ME_RMLUI )
+    // A Back lasts until here: one injected this frame was there for the game's cores, and the
+    // gamepad's (read below) is there for them next frame.
+    m_backPressed = false;
+
     // The UI draws over its world's main camera (ME-297).
     Camera* mainCamera = Camera::GetMain( GameWorld );
     if( m_renderer == nullptr || mainCamera == nullptr )
@@ -1018,6 +1131,7 @@ void RmlUiCore::Update( const UpdateContext& inUpdateContext )
             Rml::ElementDocument* loaded = static_cast<Rml::ElementDocument*>( document.m_document );
             if( document.Visible != loaded->IsVisible() )
             {
+                OPTICK_EVENT( "RmlUi::ShowDocument", Optick::Category::UI );
                 document.Visible ? loaded->Show() : loaded->Hide();
             }
             anyVisible |= document.Visible;

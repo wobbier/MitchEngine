@@ -56,7 +56,8 @@ the old `BuildAssets` / `-CompileAssets`, which only loaded textures and shaders
    VFS served. This catches what no scene names, such as assets scripts load by string and
    engine defaults. A twin or `.meta` read (`X.png.dds`, `X.frag.spirv.bin`, `X.comp.spirv.bin`, `X.png.meta`)
    stands for its asset (`Cook::OwningAsset`). A source the runtime read raw ships as those
-   exact bytes: an RmlUi document's `.png` stays a `.png`.
+   exact bytes: an RmlUi document's `.png` stays a `.png`, and so does a runtime image
+   (`Texture::LoadRuntimeImage`, `Docs/Resources-and-Assets.md`).
 3. **Always**: `Assets/Config/ProjectSettings.json`, `Engine.cfg`, `HardwareProfiles.json`, the
    project's input actions, `Build.AlwaysInclude` (files or whole folders), and every engine
    shader stage (the renderer prefetches them all at startup). `Build.Exclude` prefixes drop
@@ -133,6 +134,12 @@ Source trees never see the map, so editing keeps using the sources.
 
 - **Stripped sources still exist.** A stat-only mount below every root answers
   `Path( "X.png" ).Exists` but serves no bytes, so loaders go on to read the shipped twin.
+- **Runtime images read what shipped.** An image that shipped raw (a recorded read) is decoded
+  from its bytes as in a source tree. One that shipped as its `.dds` only loads from that twin,
+  with its size cap applied through the mips. The static walk doesn't follow `X.jpg#image-512`
+  names in scenes or materials (they aren't files), so a `--no-record` cook needs such an image
+  in `Build.AlwaysInclude`. Images outside the project (downloads, `user://`) never go through
+  a cook.
 - **Import settings come from the registry**: `ResourceCache::LoadMetadata` falls back to the
   folded-in `.meta` JSON, for the settings loaders still read (model LODs, audio streaming, ...).
 - **GUIDs come from the registry**: `AssetDatabase::EnsureScanned` registers them instead of

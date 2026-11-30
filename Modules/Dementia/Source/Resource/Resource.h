@@ -2,6 +2,7 @@
 #include <Path.h>
 
 #include "Pointers.h"
+#include <cstddef>
 #include <cstdint>
 
 class ResourceCache;
@@ -32,6 +33,14 @@ public:
     virtual bool SupportsAsyncLoad() const;
     virtual bool LoadAsync();
     virtual bool FinishAsyncLoad();
+    // True when LoadAsync + FinishAsyncLoad may run again on the same object, after a failed load
+    // or over what an earlier one built (ResourceCache::ReloadAsync).
+    virtual bool SupportsAsyncReload() const;
+    // What FinishAsyncLoad is about to hand to the GPU, in bytes, for types whose uploads should be
+    // spread over frames (0: not budgeted). Asked on the main thread once the background part is
+    // done, with the cache's load queue locked: answer from members, call nothing in the cache.
+    // ResourceCache::PumpAsyncLoads holds budgeted loads to its upload budget.
+    virtual std::size_t GetPendingUploadBytes() const;
 
     // GetAsync caches a resource at once; it's usable when it's no longer loading.
     bool IsLoading() const;

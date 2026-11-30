@@ -16,6 +16,25 @@ namespace
     {
         return static_cast<Uint32>( std::max( InSeconds, 0.f ) * 1000.f );
     }
+
+
+    // SDL knows the kind where the platform says it (XInput's subtype on Windows); elsewhere an
+    // instrument looks like any pad, and its USB id or name tells.
+    GamepadKind KindOf( int InDeviceIndex )
+    {
+        switch( SDL_JoystickGetDeviceType( InDeviceIndex ) )
+        {
+        case SDL_JOYSTICK_TYPE_GUITAR: return GamepadKind::Guitar;
+        case SDL_JOYSTICK_TYPE_DRUM_KIT: return GamepadKind::DrumKit;
+        case SDL_JOYSTICK_TYPE_WHEEL: return GamepadKind::Wheel;
+        case SDL_JOYSTICK_TYPE_ARCADE_STICK: return GamepadKind::ArcadeStick;
+        case SDL_JOYSTICK_TYPE_FLIGHT_STICK: return GamepadKind::FlightStick;
+        case SDL_JOYSTICK_TYPE_DANCE_PAD: return GamepadKind::DancePad;
+        default: break;
+        }
+        const char* name = SDL_JoystickNameForIndex( InDeviceIndex );
+        return GamepadKindFor( SDL_JoystickGetDeviceVendor( InDeviceIndex ), SDL_JoystickGetDeviceProduct( InDeviceIndex ), name ? name : "" );
+    }
 }
 
 
@@ -52,12 +71,14 @@ void Gamepads::OnDeviceAdded( int InDeviceIndex )
     const int index = static_cast<int>( slot - m_pads.begin() );
     m_pads[index] = pad;
     m_instances[index] = instance;
+    m_kinds[index] = KindOf( InDeviceIndex );
 
     GamepadConnectionEvent event;
     event.Slot = index;
     event.Connected = true;
     event.Name = GetName( index );
-    CLog::Log( CLog::LogType::Info, "Gamepad " + std::to_string( index ) + " connected: " + event.Name );
+    event.Kind = m_kinds[index];
+    CLog::Log( CLog::LogType::Info, "Gamepad " + std::to_string( index ) + " connected: " + event.Name + " (" + GamepadKindName( event.Kind ) + ")" );
     event.Fire();
 }
 
@@ -72,9 +93,11 @@ void Gamepads::OnDeviceRemoved( int InInstanceId )
             event.Slot = slot;
             event.Connected = false;
             event.Name = GetName( slot );
+            event.Kind = m_kinds[slot];
             SDL_GameControllerClose( m_pads[slot] );
             m_pads[slot] = nullptr;
             m_instances[slot] = -1;
+            m_kinds[slot] = GamepadKind::Standard;
             CLog::Log( CLog::LogType::Info, "Gamepad " + std::to_string( slot ) + " disconnected" );
             event.Fire();
         }
@@ -91,6 +114,7 @@ void Gamepads::CloseAll()
             SDL_GameControllerClose( m_pads[slot] );
             m_pads[slot] = nullptr;
             m_instances[slot] = -1;
+            m_kinds[slot] = GamepadKind::Standard;
         }
     }
 }
@@ -108,6 +132,7 @@ void Gamepads::Snapshot( std::array<GamepadState, kMaxGamepads>& OutState ) cons
             continue;
         }
         state.Connected = true;
+        state.Kind = m_kinds[slot];
         // GamepadButton / GamepadAxis follow SDL's order.
         for( int button = 0; button < static_cast<int>( GamepadButton::Count ); ++button )
         {
@@ -143,6 +168,12 @@ std::string Gamepads::GetName( int InSlot ) const
     }
     const char* name = SDL_GameControllerName( m_pads[InSlot] );
     return name ? name : "Gamepad";
+}
+
+
+GamepadKind Gamepads::GetKind( int InSlot ) const
+{
+    return IsConnected( InSlot ) ? m_kinds[InSlot] : GamepadKind::Standard;
 }
 
 

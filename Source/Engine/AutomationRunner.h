@@ -49,6 +49,11 @@ private:
     std::string m_screenshotPath;
     std::string m_perfReportPath;
     std::string m_tracePath;
+    // --frame-log: a CSV line per measured frame (frame, GPU and submit times, draws, per-view
+    // times), for finding which frames of a run are slow and where.
+    std::string m_frameLogPath;
+    std::vector<std::string> m_frameLog;
+    void WriteFrameLog() const;
     bool m_isTracing = false;
     bool m_screenshotRequested = false;
     uint32_t m_screenshotBaseline = 0;

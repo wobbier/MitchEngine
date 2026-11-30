@@ -3,6 +3,7 @@
 
 #if USING( ME_RMLUI )
 
+#include "Cores/UI/RmlUiCore.h"
 #include "Engine/Engine.h"
 #include "Engine/Input.h"
 #include "Graphics/SpriteSheet.h"
@@ -243,6 +244,52 @@ namespace
     private:
         std::string m_text;
     };
+
+
+    // A scrolling box that tells a view model where it is scrolled to, so the model can hold
+    // only the rows in view (a long list as a window of rows): `top` and `height` name the
+    // model's values for the scroll offset and the box's own height, both in dp.
+    class ScrollViewElement final
+        : public Rml::Element
+    {
+    public:
+        explicit ScrollViewElement( const Rml::String& InTag )
+            : Rml::Element( InTag )
+        {
+        }
+
+    protected:
+        void OnUpdate() override
+        {
+            Rml::Element::OnUpdate();
+            RmlUiCore* ui = GetEngine().RmlUi;
+            const Rml::Context* context = GetContext();
+            const std::string model = GetAttribute<Rml::String>( "model", "" );
+            if( !ui || !context || model.empty() )
+            {
+                return;
+            }
+            const float ratio = std::max( context->GetDensityIndependentPixelRatio(), 0.01f );
+            const float top = GetScrollTop() / ratio;
+            const float height = GetClientHeight() / ratio;
+            const std::string topKey = GetAttribute<Rml::String>( "top", "" );
+            const std::string heightKey = GetAttribute<Rml::String>( "height", "" );
+            if( !topKey.empty() && top != m_top )
+            {
+                m_top = top;
+                ui->ModelSetNumber( model, topKey, top );
+            }
+            if( !heightKey.empty() && height != m_height )
+            {
+                m_height = height;
+                ui->ModelSetNumber( model, heightKey, height );
+            }
+        }
+
+    private:
+        float m_top = -1.f;
+        float m_height = -1.f;
+    };
 }
 
 
@@ -253,7 +300,9 @@ void RmlElements::Register()
     static Rml::ElementInstancerGeneric<InputGlyphElement> s_glyph;
     Rml::Factory::RegisterElementInstancer( "sprite", &s_sprite );
     Rml::Factory::RegisterElementInstancer( "viewport", &s_viewport );
+    static Rml::ElementInstancerGeneric<ScrollViewElement> s_scrollView;
     Rml::Factory::RegisterElementInstancer( "input-glyph", &s_glyph );
+    Rml::Factory::RegisterElementInstancer( "scroll-view", &s_scrollView );
 }
 
 #endif

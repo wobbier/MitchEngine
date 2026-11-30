@@ -77,6 +77,18 @@ bool Resource::FinishAsyncLoad()
 }
 
 
+bool Resource::SupportsAsyncReload() const
+{
+    return false;
+}
+
+
+std::size_t Resource::GetPendingUploadBytes() const
+{
+    return 0;
+}
+
+
 bool Resource::IsLoading() const
 {
     return m_loadState == LoadState::Loading;

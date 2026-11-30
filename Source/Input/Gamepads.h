@@ -19,6 +19,7 @@ public:
     int Slot = 0;
     bool Connected = false;
     std::string Name;
+    GamepadKind Kind = GamepadKind::Standard;
 };
 
 // Game controllers through SDL's GameController API (Xbox, PlayStation, Switch and generic pads with
@@ -37,6 +38,8 @@ public:
     int GetConnectedCount() const;
     bool IsConnected( int InSlot ) const;
     std::string GetName( int InSlot ) const;
+    // What the pad is (a guitar, a wheel...); Standard for an empty slot.
+    GamepadKind GetKind( int InSlot ) const;
 
     // Low (left) and high (right) frequency motors, 0..1, for InSeconds. False if the pad can't.
     bool Rumble( int InSlot, float InLow, float InHigh, float InSeconds );
@@ -47,4 +50,5 @@ private:
 
     std::array<_SDL_GameController*, kMaxGamepads> m_pads{};
     std::array<int, kMaxGamepads> m_instances{ -1, -1, -1, -1 };
+    std::array<GamepadKind, kMaxGamepads> m_kinds{};
 };

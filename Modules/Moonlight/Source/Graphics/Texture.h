@@ -9,6 +9,7 @@
 #include <JSON.h>
 #include <Resource/MetaRegistry.h>
 #include "Graphics/RenderTextureSettings.h"
+#include "Graphics/RuntimeImage.h"
 
 namespace bimg {
     struct ImageContainer;
@@ -39,6 +40,21 @@ namespace Moonlight
         Mirror
     };
 
+    // How Texture::LoadRuntimeImage turns an image file into a texture.
+    struct RuntimeImageOptions
+    {
+        // The texture's longest side, in texels. A bigger image is scaled down to it, keeping its
+        // shape; a smaller one is never enlarged. 0 keeps the image's own size. Never more than
+        // RuntimeImage::kMaxTextureSide either way.
+        uint32_t MaxSize = RuntimeImage::kDefaultMaxSize;
+        // Build the full mip chain (in linear light, like a cooked texture's).
+        bool Mips = true;
+        WrapMode Wrap = WrapMode::Wrap;
+        // Multiply colour by alpha as the image is decoded, for a renderer that blends
+        // premultiplied (the game UI). Materials want it off.
+        bool Premultiply = false;
+    };
+
     class Texture
         : public Resource
     {
@@ -59,6 +75,58 @@ namespace Moonlight
         bool SupportsAsyncLoad() const override;
         bool LoadAsync() override;
         bool FinishAsyncLoad() override;
+        // Runtime images can load again in the background on the same object (ReloadAsync).
+        bool SupportsAsyncReload() const override;
+        std::size_t GetPendingUploadBytes() const override;
+
+        // Runtime images (ME-423): a .png / .jpg shown without a cooked .dds, in every build. For
+        // images that arrive while the game runs (downloads, the player's own files) or that are
+        // never cooked; assets a project ships load through ResourceCache::Get as before.
+        //
+        // Returns at once (main thread, like every cache request). The file is read, decoded,
+        // scaled to InOptions.MaxSize and given its mips on a loader thread; the upload happens on
+        // the main thread a few frames later (ResourceCache::PumpAsyncLoads). Until then TexHandle
+        // is the renderer's 1x1 grey, so a material can take the texture straight away
+        // (IsPlaceholder() tells the two apart; the grey is a colour, so this suits colour slots).
+        // Nothing is cooked and no .meta or .dds is written next to the image, in tools builds
+        // either.
+        //
+        // The same image with the same options is one cached texture, also while it's still
+        // loading. Different options (another MaxSize, Mips or Wrap) are a separate texture with
+        // its own decode. InImage may be a project path ("Assets/...", "user://...") or an
+        // absolute one.
+        //
+        // A file that is missing, cut short or not a png or jpg logs an error and leaves
+        // HasLoadFailed() set and the grey in place. Asking again tries again, on the same
+        // Texture object, so a material that holds it shows the image once it loads. To pick up a
+        // file that changed after it loaded, call ResourceCache::ReloadAsync on the texture: it
+        // keeps showing the old image until the new one is uploaded (IsLoading() is true
+        // meanwhile), and keeps it, with HasLoadFailed() set, if the new file can't be decoded.
+        // Null only for an empty path.
+        static SharedPtr<Texture> LoadRuntimeImage( const Path& InImage, const RuntimeImageOptions& InOptions = {} );
+        // The path a runtime image is cached under: the image's full path plus "#image-<MaxSize>",
+        // then "-clamp" / "-decal" / "-mirror" and "-nomips" for the options that differ from the
+        // defaults, in that order. A project image's local spelling of it reads
+        // "Assets/Art/Cover.jpg#image-512-clamp". Loading that path as a Texture (a material's
+        // JSON may name it) is the same request and the same cached texture, as long as it is
+        // spelled exactly this way: another word order, or a size of 0 where this writes 4096,
+        // loads the same pixels as a second texture. A file outside the project gets a
+        // "-h<8 hex digits>" tag at the end; without it such a path means the project file with
+        // the same "Assets/..." tail, so let this function write those.
+        static std::string MakeRuntimeImagePath( const Path& InImage, const RuntimeImageOptions& InOptions = {} );
+        // Splits a runtime image path into the image it names and its options. False for any
+        // other path. OutOutsideProject: the path carries the tag MakeRuntimeImagePath gives a file
+        // whose project-local spelling would name something else.
+        static bool ParseRuntimeImagePath( const std::string& InPath, std::string& OutImage, RuntimeImageOptions& OutOptions, bool* OutOutsideProject = nullptr );
+        bool IsRuntimeImage() const { return m_isRuntimeImage; }
+        // True while a runtime image has no pixels of its own (TexHandle is the shared grey):
+        // before its first upload, after a first load that failed, and after a Reload() that did.
+        bool IsPlaceholder() const { return m_isRuntimeImage && !m_hasImage; }
+        // The image file a runtime image reads: its project-local path ("Assets/...") when that
+        // names the file, its full path otherwise (user://, other folders, files outside the
+        // project, and a path with a second "Assets" in it, whose local spelling starts there).
+        const std::string& GetRuntimeImageSource() const { return m_runtimeImageSource; }
+        const RuntimeImageOptions& GetRuntimeImageOptions() const { return m_runtimeImageOptions; }
 
         // Render textures: a camera renders into the target (its final, tonemapped image), materials
         // sample TexHandle. They hold display-encoded LDR colour, like an image file, so shaders decode
@@ -137,12 +205,28 @@ namespace Moonlight
         // Render textures: (re)creates the target for m_renderSettings (main thread).
         bool CreateRenderTarget();
         void DestroyRenderTarget();
+        // Runtime images: the loader thread's half (read, decode, scale, mips).
+        bool LoadRuntimeImagePixels();
+        // Destroys TexHandle if this texture owns it, and leaves it invalid (main thread).
+        void ReleaseHandle();
+        // Runtime images without pixels yet show the renderer's grey (main thread).
+        void ShowPlaceholder();
 
         static inline uint32_t s_maxUploadSize = 0;
         static inline bgfx::TextureHandle s_drawingTarget = BGFX_INVALID_HANDLE;
         WrapMode m_wrapMode = WrapMode::Wrap;
         // Parsed by LoadAsync, uploaded (and handed to bgfx) by FinishAsyncLoad.
         bimg::ImageContainer* m_pendingImage = nullptr;
+        // False while TexHandle is a texture this one only borrows (a runtime image's placeholder).
+        bool m_ownsHandle = true;
+
+        // Set once by the constructor from the path; the loader thread only reads them.
+        bool m_isRuntimeImage = false;
+        // Main thread: an image of this texture's own has been uploaded (or would have been, with
+        // no GPU).
+        bool m_hasImage = false;
+        std::string m_runtimeImageSource;
+        RuntimeImageOptions m_runtimeImageOptions;
 
         bool m_isRenderTarget = false;
         // Parsed by LoadAsync (loader thread) for FinishAsyncLoad.

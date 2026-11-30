@@ -6,6 +6,7 @@
 #include <SDL_scancode.h>
 #include <SDL_keyboard.h>
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 
 ME_REFLECT_ENUM( InputActionType, { { "Button", InputActionType::Button }, { "Value", InputActionType::Value }, { "Vector2", InputActionType::Vector2 } } )
@@ -108,6 +109,57 @@ const char* GamepadAxisName( GamepadAxis InAxis )
 {
     const size_t index = static_cast<size_t>( InAxis );
     return index < static_cast<size_t>( GamepadAxis::Count ) ? kGamepadAxes[index] : "";
+}
+
+
+const char* GamepadKindName( GamepadKind InKind )
+{
+    static constexpr const char* kKinds[] = { "Standard", "Guitar", "DrumKit", "Wheel", "ArcadeStick", "FlightStick", "DancePad" };
+    const size_t index = static_cast<size_t>( InKind );
+    return index < static_cast<size_t>( GamepadKind::Count ) ? kKinds[index] : "";
+}
+
+
+GamepadKind GamepadKindFor( uint16_t InVendor, uint16_t InProduct, const std::string& InName )
+{
+    // Instrument controllers that report themselves as an ordinary pad (Linux and macOS have no
+    // XInput subtype to say otherwise).
+    struct Known
+    {
+        uint16_t Vendor;
+        uint16_t Product;
+        GamepadKind Kind;
+    };
+    static constexpr Known kKnown[] = {
+        { 0x1430, 0x4748, GamepadKind::Guitar },    // RedOctane X-plorer (Xbox 360)
+        { 0x1bad, 0x0002, GamepadKind::Guitar },    // Harmonix guitar (Xbox 360)
+        { 0x12ba, 0x0100, GamepadKind::Guitar },    // RedOctane guitar (PS3)
+        { 0x12ba, 0x0200, GamepadKind::Guitar },    // Harmonix guitar (PS3)
+        { 0x1bad, 0x0003, GamepadKind::DrumKit },   // Harmonix drum kit (Xbox 360)
+        { 0x12ba, 0x0120, GamepadKind::DrumKit },   // RedOctane drum kit (PS3)
+        { 0x12ba, 0x0210, GamepadKind::DrumKit },   // Harmonix drum kit (PS3)
+    };
+    for( const Known& known : kKnown )
+    {
+        if( known.Vendor == InVendor && known.Product == InProduct )
+        {
+            return known.Kind;
+        }
+    }
+    std::string name = InName;
+    std::transform( name.begin(), name.end(), name.begin(), []( unsigned char InChar ) { return static_cast<char>( std::tolower( InChar ) ); } );
+    for( const char* word : { "guitar", "x-plorer", "xplorer", "riffmaster" } )
+    {
+        if( name.find( word ) != std::string::npos )
+        {
+            return GamepadKind::Guitar;
+        }
+    }
+    if( name.find( "drum" ) != std::string::npos )
+    {
+        return GamepadKind::DrumKit;
+    }
+    return GamepadKind::Standard;
 }
 
 

@@ -2,6 +2,7 @@
 #include <optick.h>
 #include "UI/Rml/RmlRenderInterface.h"
 #include "Graphics/Texture.h"
+#include "Graphics/RuntimeImage.h"
 #include "Resource/ResourceCache.h"
 
 #if USING( ME_RMLUI )
@@ -85,6 +86,7 @@ void RmlRenderInterface::Shutdown()
     }
     m_geometry.clear();
     m_freeGeometry.clear();
+    m_staticGeometry = 0;
     for( bgfx::TextureHandle& texture : m_textures )
     {
         if( bgfx::isValid( texture ) )
@@ -94,6 +96,7 @@ void RmlRenderInterface::Shutdown()
     }
     m_textures.clear();
     m_freeTextures.clear();
+    m_runtimeImages.clear();
     m_liveGeometry = 0;
     m_liveTextures = 0;
 
@@ -127,6 +130,21 @@ void RmlRenderInterface::BeginFrame( bgfx::ViewId InView, uint16_t InWidth, uint
     m_scissorEnabled = false;
     m_haveTransform = false;
 
+    // Runtime images nothing drew lately give their textures back (a long list scrolled past,
+    // a hidden document). The cache keeps them a little longer, so a quick return is free.
+    ++m_frame;
+    m_promotedThisFrame = 0;
+    if( ( m_frame & 63u ) == 0 )
+    {
+        for( auto& [slot, image] : m_runtimeImages )
+        {
+            if( image.Texture && m_frame - image.LastDrawn > kRuntimeImageIdleFrames )
+            {
+                image.Texture = nullptr;
+            }
+        }
+    }
+
     bgfx::setViewName( m_view, "RmlUi" );
     bgfx::setViewRect( m_view, 0, 0, m_width, m_height );
     bgfx::setViewFrameBuffer( m_view, InTarget );
@@ -150,27 +168,24 @@ Rml::CompiledGeometryHandle RmlRenderInterface::CompileGeometry( Rml::Span<const
 {
     OPTICK_EVENT( "RmlUi::CompileGeometry", Optick::Category::UI );
     Geometry geometry;
-    geometry.Vertices = bgfx::createVertexBuffer(
-        bgfx::copy( InVertices.data(), static_cast<uint32_t>( InVertices.size() * sizeof( Rml::Vertex ) ) ), m_layout );
-    geometry.Indices = bgfx::createIndexBuffer(
-        bgfx::copy( InIndices.data(), static_cast<uint32_t>( InIndices.size() * sizeof( int ) ) ), BGFX_BUFFER_INDEX32 );
+    geometry.PendingVertices.assign( InVertices.begin(), InVertices.end() );
+    geometry.PendingIndices.assign( InIndices.begin(), InIndices.end() );
     geometry.IndexCount = static_cast<uint32_t>( InIndices.size() );
-    if( !bgfx::isValid( geometry.Vertices ) || !bgfx::isValid( geometry.Indices ) )
-    {
-        return 0;
-    }
+    geometry.VertexCount = static_cast<uint32_t>( InVertices.size() );
+    geometry.Created = m_frame;
+    geometry.Live = true;
 
     uint32_t slot;
     if( !m_freeGeometry.empty() )
     {
         slot = m_freeGeometry.back();
         m_freeGeometry.pop_back();
-        m_geometry[slot] = geometry;
+        m_geometry[slot] = std::move( geometry );
     }
     else
     {
         slot = static_cast<uint32_t>( m_geometry.size() );
-        m_geometry.push_back( geometry );
+        m_geometry.push_back( std::move( geometry ) );
     }
     ++m_liveGeometry;
     return static_cast<Rml::CompiledGeometryHandle>( slot + 1 );
@@ -194,11 +209,65 @@ void RmlRenderInterface::ApplyTransform( Rml::Vector2f InTranslation )
 }
 
 
-void RmlRenderInterface::SubmitGeometry( const Geometry& InGeometry, Rml::Vector2f InTranslation, bgfx::TextureHandle InTexture, uint64_t InState, uint32_t InStencil )
+bool RmlRenderInterface::Promote( Geometry& InGeometry, bool InForce )
 {
-    if( !bgfx::isValid( m_program ) )
+    if( bgfx::isValid( InGeometry.Vertices ) )
+    {
+        return true;
+    }
+    if( !InForce && ( m_frame - InGeometry.Created < kGeometrySettleFrames || m_promotedThisFrame >= kGeometryPromotionsPerFrame ) )
+    {
+        return false;
+    }
+    OPTICK_EVENT( "RmlUi::PromoteGeometry", Optick::Category::UI );
+    InGeometry.Vertices = bgfx::createVertexBuffer(
+        bgfx::copy( InGeometry.PendingVertices.data(), static_cast<uint32_t>( InGeometry.PendingVertices.size() * sizeof( Rml::Vertex ) ) ), m_layout );
+    InGeometry.Indices = bgfx::createIndexBuffer(
+        bgfx::copy( InGeometry.PendingIndices.data(), static_cast<uint32_t>( InGeometry.PendingIndices.size() * sizeof( uint32_t ) ) ), BGFX_BUFFER_INDEX32 );
+    if( !bgfx::isValid( InGeometry.Vertices ) || !bgfx::isValid( InGeometry.Indices ) )
+    {
+        // Out of handles: it keeps drawing from the transient buffers.
+        if( bgfx::isValid( InGeometry.Vertices ) ) bgfx::destroy( InGeometry.Vertices );
+        if( bgfx::isValid( InGeometry.Indices ) ) bgfx::destroy( InGeometry.Indices );
+        InGeometry.Vertices = BGFX_INVALID_HANDLE;
+        InGeometry.Indices = BGFX_INVALID_HANDLE;
+        return false;
+    }
+    InGeometry.PendingVertices = {};
+    InGeometry.PendingIndices = {};
+    ++m_promotedThisFrame;
+    ++m_staticGeometry;
+    return true;
+}
+
+
+void RmlRenderInterface::SubmitGeometry( Geometry& InGeometry, Rml::Vector2f InTranslation, bgfx::TextureHandle InTexture, uint64_t InState, uint32_t InStencil )
+{
+    if( !bgfx::isValid( m_program ) || InGeometry.IndexCount == 0 || InGeometry.VertexCount == 0 )
     {
         return;
+    }
+    // Its own buffers once it has settled; until then (and when the frame's promotions are
+    // spent) a copy in this frame's transient buffers.
+    bgfx::TransientVertexBuffer transientVertices;
+    bgfx::TransientIndexBuffer transientIndices;
+    bool transient = false;
+    if( !Promote( InGeometry, false ) )
+    {
+        if( bgfx::getAvailTransientVertexBuffer( InGeometry.VertexCount, m_layout ) >= InGeometry.VertexCount
+            && bgfx::getAvailTransientIndexBuffer( InGeometry.IndexCount, true ) >= InGeometry.IndexCount )
+        {
+            bgfx::allocTransientVertexBuffer( &transientVertices, InGeometry.VertexCount, m_layout );
+            bgfx::allocTransientIndexBuffer( &transientIndices, InGeometry.IndexCount, true );
+            memcpy( transientVertices.data, InGeometry.PendingVertices.data(), InGeometry.PendingVertices.size() * sizeof( Rml::Vertex ) );
+            memcpy( transientIndices.data, InGeometry.PendingIndices.data(), InGeometry.PendingIndices.size() * sizeof( uint32_t ) );
+            transient = true;
+        }
+        else if( !Promote( InGeometry, true ) )
+        {
+            // The frame's transient buffers are full and no static ones could be made.
+            return;
+        }
     }
     ApplyTransform( InTranslation );
 
@@ -217,8 +286,16 @@ void RmlRenderInterface::SubmitGeometry( const Geometry& InGeometry, Rml::Vector
     bgfx::setTexture( 0, m_textureSampler, InTexture, BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP );
     // A <viewport> showing a render texture keeps its camera rendering (ME-406).
     Moonlight::Texture::MarkSampled( InTexture );
-    bgfx::setVertexBuffer( 0, InGeometry.Vertices );
-    bgfx::setIndexBuffer( InGeometry.Indices, 0, InGeometry.IndexCount );
+    if( transient )
+    {
+        bgfx::setVertexBuffer( 0, &transientVertices );
+        bgfx::setIndexBuffer( &transientIndices );
+    }
+    else
+    {
+        bgfx::setVertexBuffer( 0, InGeometry.Vertices );
+        bgfx::setIndexBuffer( InGeometry.Indices, 0, InGeometry.IndexCount );
+    }
     bgfx::submit( m_view, m_program );
 }
 
@@ -229,11 +306,38 @@ void RmlRenderInterface::RenderGeometry( Rml::CompiledGeometryHandle InGeometry,
     {
         return;
     }
-    const Geometry& geometry = m_geometry[static_cast<uint32_t>( InGeometry ) - 1];
+    Geometry& geometry = m_geometry[static_cast<uint32_t>( InGeometry ) - 1];
     const uint32_t textureSlot = InTexture != 0 ? static_cast<uint32_t>( InTexture ) - 1 : 0;
     const bool external = InTexture != 0 && textureSlot < m_externalTextures.size() && m_externalTextures[textureSlot];
-    // A render texture's target can be recreated (resized, hot reloaded): read it from the asset.
-    const bgfx::TextureHandle texture = InTexture == 0 ? m_whiteTexture : external ? m_externalAssets[textureSlot]->TexHandle : m_textures[textureSlot];
+    bgfx::TextureHandle texture = m_whiteTexture;
+    if( external )
+    {
+        const auto runtime = m_runtimeImages.find( textureSlot );
+        if( runtime != m_runtimeImages.end() )
+        {
+            RuntimeImageSlot& image = runtime->second;
+            image.LastDrawn = m_frame;
+            if( !image.Texture )
+            {
+                image.Texture = RequestRuntimeImage( image );
+            }
+            // Nothing is drawn until the image is in: what is behind the element shows.
+            if( !image.Texture || image.Texture->IsPlaceholder() || !bgfx::isValid( image.Texture->TexHandle ) )
+            {
+                return;
+            }
+            texture = image.Texture->TexHandle;
+        }
+        else
+        {
+            // A render texture's target can be recreated (resized, hot reloaded): read it from the asset.
+            texture = m_externalAssets[textureSlot]->TexHandle;
+        }
+    }
+    else if( InTexture != 0 )
+    {
+        texture = m_textures[textureSlot];
+    }
 
     uint32_t stencil = BGFX_STENCIL_NONE;
     if( m_clipMaskEnabled )
@@ -253,8 +357,12 @@ void RmlRenderInterface::ReleaseGeometry( Rml::CompiledGeometryHandle InGeometry
     }
     const uint32_t slot = static_cast<uint32_t>( InGeometry ) - 1;
     Geometry& geometry = m_geometry[slot];
-    bgfx::destroy( geometry.Vertices );
-    bgfx::destroy( geometry.Indices );
+    if( bgfx::isValid( geometry.Vertices ) )
+    {
+        bgfx::destroy( geometry.Vertices );
+        bgfx::destroy( geometry.Indices );
+        --m_staticGeometry;
+    }
     geometry = Geometry();
     m_freeGeometry.push_back( slot );
     --m_liveGeometry;
@@ -295,6 +403,71 @@ Rml::TextureHandle RmlRenderInterface::LoadTexture( Rml::Vector2i& OutDimensions
         m_externalAssets[slot] = texture;
         ++m_liveTextures;
         return static_cast<Rml::TextureHandle>( slot + 1 );
+    }
+    // A runtime image ("Assets/Covers/Album.png#image-128"): decoded and scaled on a loader
+    // thread (Texture::LoadRuntimeImage). Only its header is read here, for its size.
+    {
+        std::string image;
+        Moonlight::RuntimeImageOptions options;
+        if( Moonlight::Texture::ParseRuntimeImagePath( InSource, image, options ) )
+        {
+            RuntimeImageSlot runtime;
+            runtime.Image = image;
+            runtime.MaxSize = options.MaxSize;
+            runtime.Mips = options.Mips;
+            runtime.LastDrawn = m_frame;
+            uint32_t width = options.MaxSize;
+            uint32_t height = options.MaxSize;
+            const Path file( image );
+            VfsFileStream stream;
+            if( file.Exists && !file.IsFolder && stream.Open( file ) )
+            {
+                // A jpg's size can sit behind an embedded thumbnail: look further if the start
+                // of the file doesn't have it.
+                std::vector<uint8_t> head;
+                Moonlight::RuntimeImage::Header header;
+                for( const size_t wanted : { size_t( 64 ) * 1024, size_t( 1024 ) * 1024 } )
+                {
+                    const size_t size = static_cast<size_t>( std::min<uint64_t>( stream.Size(), wanted ) );
+                    head.resize( size );
+                    stream.Seek( 0 );
+                    head.resize( stream.Read( head.data(), size ) );
+                    if( Moonlight::RuntimeImage::ReadHeader( head.data(), head.size(), header ) || size >= stream.Size() )
+                    {
+                        break;
+                    }
+                }
+                stream.Close();
+                if( header.Width > 0 && header.Height > 0 )
+                {
+                    const bool turned = header.Orientation >= 5;
+                    Moonlight::RuntimeImage::FitSize( turned ? header.Height : header.Width, turned ? header.Width : header.Height, options.MaxSize, width, height );
+                }
+            }
+            OutDimensions = Rml::Vector2i( static_cast<int>( width ), static_cast<int>( height ) );
+            runtime.Texture = RequestRuntimeImage( runtime );
+
+            uint32_t slot;
+            if( !m_freeTextures.empty() )
+            {
+                slot = m_freeTextures.back();
+                m_freeTextures.pop_back();
+                m_textures[slot] = BGFX_INVALID_HANDLE;
+            }
+            else
+            {
+                slot = static_cast<uint32_t>( m_textures.size() );
+                m_textures.push_back( BGFX_INVALID_HANDLE );
+            }
+            if( m_externalTextures.size() <= slot )
+            {
+                m_externalTextures.resize( slot + 1, false );
+            }
+            m_externalTextures[slot] = true;
+            m_runtimeImages[slot] = std::move( runtime );
+            ++m_liveTextures;
+            return static_cast<Rml::TextureHandle>( slot + 1 );
+        }
     }
     const Path resolved( InSource );
     std::vector<uint8_t> bytes;
@@ -352,6 +525,30 @@ Rml::TextureHandle RmlRenderInterface::LoadTexture( Rml::Vector2i& OutDimensions
 }
 
 
+SharedPtr<Moonlight::Texture> RmlRenderInterface::RequestRuntimeImage( const RuntimeImageSlot& InSlot ) const
+{
+    OPTICK_EVENT( "RmlUi::RequestRuntimeImage", Optick::Category::UI );
+    // The UI blends premultiplied and never tiles an image.
+    Moonlight::RuntimeImageOptions options;
+    options.MaxSize = InSlot.MaxSize;
+    options.Mips = InSlot.Mips;
+    options.Wrap = Moonlight::WrapMode::Clamp;
+    options.Premultiply = true;
+    return Moonlight::Texture::LoadRuntimeImage( Path( InSlot.Image ), options );
+}
+
+
+int RmlRenderInterface::GetHeldRuntimeImageCount() const
+{
+    int held = 0;
+    for( const auto& [slot, image] : m_runtimeImages )
+    {
+        held += image.Texture ? 1 : 0;
+    }
+    return held;
+}
+
+
 Rml::TextureHandle RmlRenderInterface::GenerateTexture( Rml::Span<const Rml::byte> InSource, Rml::Vector2i InDimensions )
 {
     OPTICK_EVENT( "RmlUi::GenerateTexture", Optick::Category::UI );
@@ -392,6 +589,7 @@ void RmlRenderInterface::ReleaseTexture( Rml::TextureHandle InTexture )
     {
         m_externalTextures[slot] = false;
         m_externalAssets.erase( slot );
+        m_runtimeImages.erase( slot );
     }
     else
     {
@@ -428,7 +626,7 @@ void RmlRenderInterface::RenderToClipMask( Rml::ClipMaskOperation InOperation, R
     {
         return;
     }
-    const Geometry& geometry = m_geometry[static_cast<uint32_t>( InGeometry ) - 1];
+    Geometry& geometry = m_geometry[static_cast<uint32_t>( InGeometry ) - 1];
 
     uint32_t stencil = BGFX_STENCIL_NONE;
     switch( InOperation )

@@ -529,6 +529,8 @@ public:
     int GetGamepadCount() const;
     bool IsGamepadConnected( int InSlot = 0 ) const;
     std::string GetGamepadName( int InSlot = 0 ) const;
+    // What the pad is: a standard pad, or a guitar, drum kit, wheel... (GamepadKind).
+    GamepadKind GetGamepadKind( int InSlot = 0 ) const;
     bool IsGamepadButtonDown( GamepadButton InButton, int InSlot = 0 ) const;
     bool WasGamepadButtonPressed( GamepadButton InButton, int InSlot = 0 ) const;
     bool WasGamepadButtonReleased( GamepadButton InButton, int InSlot = 0 ) const;

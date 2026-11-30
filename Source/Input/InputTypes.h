@@ -50,15 +50,36 @@ enum class GamepadStick : uint8_t
     Right,
 };
 
+// What a pad is. Instruments, wheels and sticks arrive through the same buttons and axes as a
+// standard pad (a guitar's frets are face buttons, its strum bar the dpad); a game that plays
+// them differently asks the kind.
+enum class GamepadKind : uint8_t
+{
+    Standard = 0,
+    Guitar,
+    DrumKit,
+    Wheel,
+    ArcadeStick,
+    FlightStick,
+    DancePad,
+
+    Count
+};
+
 constexpr int kMaxGamepads = 4;
 constexpr int kKeyCount = 512;
 
 const char* GamepadButtonName( GamepadButton InButton );
 const char* GamepadAxisName( GamepadAxis InAxis );
+const char* GamepadKindName( GamepadKind InKind );
+// The kind of a pad the platform reports as a plain controller: instrument controllers known by
+// their USB vendor and product id, else by what the device calls itself ("... Guitar ...").
+GamepadKind GamepadKindFor( uint16_t InVendor, uint16_t InProduct, const std::string& InName );
 
 struct GamepadState
 {
     bool Connected = false;
+    GamepadKind Kind = GamepadKind::Standard;
     std::array<bool, static_cast<size_t>( GamepadButton::Count )> Buttons{};
     // Raw values: sticks -1..1 (Y up), triggers 0..1; deadzones apply when read.
     std::array<float, static_cast<size_t>( GamepadAxis::Count )> Axes{};
