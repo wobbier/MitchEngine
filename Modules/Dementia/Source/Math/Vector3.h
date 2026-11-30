@@ -142,6 +142,11 @@ struct Vector3
         return std::sqrt( x * x + y * y + z * z );
     }
 
+    static float Distance( const Vector3& a, const Vector3& b )
+    {
+        return ( a - b ).Length();
+    }
+
     inline float LengthSquared() const
     {
         return x * x + y * y + z * z;
