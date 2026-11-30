@@ -4,6 +4,7 @@
 #include "Graphics/ShaderCommand.h"
 #include "Device/IDevice.h"
 #include "Graphics/ModelResource.h"
+#include "Graphics/MeshLod.h"
 #include "Jobs/JobSystem.h"
 #include <unordered_map>
 #include "Terrain/TerrainLod.h"
@@ -39,6 +40,7 @@ public:
     // is picked (above 1 keeps detail longer, 0 always draws the coarsest level). --lod-bias sets it.
     float LodBias = 1.f;
     // Seconds a mesh crossfades between LOD levels through a dither (0 = switch at once; ME-279).
+    // Levels snap on a camera cut and for a mesh that jumped (Moonlight::StepLodCamera).
     float LodCrossfadeSeconds = 0.25f;
 
     Cubemap* SkyboxMap = nullptr;
@@ -131,5 +133,7 @@ private:
     // OccluderFade (ME-279): this frame's fade target per entity id, and the cameras' update.
     std::unordered_map<uint64_t, float> m_occluderTargets;
     float m_occluderFadeRate = 5.f;
+    // The camera levels of detail are picked for, as of last frame: a cut snaps them.
+    Moonlight::LodCamera m_lodCameraState;
     void UpdateOccluderFades();
 };

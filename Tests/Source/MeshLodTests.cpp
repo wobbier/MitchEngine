@@ -141,3 +141,37 @@ TEST_CASE( "LOD crossfade: a new level fades in over the old one, restarts on a 
     CHECK( state.Shown == 3 );
     CHECK( state.From == 0xFF );
 }
+
+
+TEST_CASE( "LOD camera: a jump or a snap zoom is a cut, a fast camera is not" )
+{
+    Moonlight::LodCamera camera;
+    // The first frame has nothing to jump from.
+    CHECK_FALSE( Moonlight::StepLodCamera( camera, 0.f, 0.f, 0.f, 60.f, false, 1.f ) );
+    // Walking.
+    CHECK_FALSE( Moonlight::StepLodCamera( camera, 0.f, 0.f, 0.1f, 60.f, false, 1.f ) );
+    CHECK_FALSE( Moonlight::StepLodCamera( camera, 0.f, 0.f, 0.2f, 60.f, false, 1.f ) );
+    // A cut to a shot forty metres off, then at rest there.
+    CHECK( Moonlight::StepLodCamera( camera, 40.f, 2.f, 0.f, 60.f, false, 1.f ) );
+    CHECK_FALSE( Moonlight::StepLodCamera( camera, 40.f, 2.f, 0.f, 60.f, false, 1.f ) );
+
+    // A camera that takes off at eight metres a frame: a cut as it starts, then just fast.
+    CHECK( Moonlight::StepLodCamera( camera, 48.f, 2.f, 0.f, 60.f, false, 1.f ) );
+    CHECK_FALSE( Moonlight::StepLodCamera( camera, 56.f, 2.f, 0.f, 60.f, false, 1.f ) );
+    CHECK_FALSE( Moonlight::StepLodCamera( camera, 65.f, 2.f, 0.f, 60.f, false, 1.f ) );
+    // And a jump out of that flight is still one.
+    CHECK( Moonlight::StepLodCamera( camera, 165.f, 2.f, 0.f, 60.f, false, 1.f ) );
+
+    // A zoom eased over frames, then a snap from 60 to 20 degrees.
+    CHECK_FALSE( Moonlight::StepLodCamera( camera, 165.f, 2.f, 0.f, 55.f, false, 1.f ) );
+    CHECK_FALSE( Moonlight::StepLodCamera( camera, 165.f, 2.f, 0.f, 60.f, false, 1.f ) );
+    CHECK( Moonlight::StepLodCamera( camera, 165.f, 2.f, 0.f, 20.f, false, 1.f ) );
+    // Another projection.
+    CHECK( Moonlight::StepLodCamera( camera, 165.f, 2.f, 0.f, 20.f, true, 4.f ) );
+    CHECK_FALSE( Moonlight::StepLodCamera( camera, 165.f, 2.f, 0.f, 20.f, true, 4.2f ) );
+    CHECK( Moonlight::StepLodCamera( camera, 165.f, 2.f, 0.f, 20.f, true, 8.f ) );
+
+    // No camera for a frame (RenderCore clears Valid): the next one starts over.
+    camera.Valid = false;
+    CHECK_FALSE( Moonlight::StepLodCamera( camera, 0.f, 0.f, 0.f, 60.f, false, 1.f ) );
+}

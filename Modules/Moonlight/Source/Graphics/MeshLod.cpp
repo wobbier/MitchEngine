@@ -106,4 +106,34 @@ namespace Moonlight
             InOutState.From = 0xFF;
         }
     }
+
+
+    bool StepLodCamera( LodCamera& InOutState, float InX, float InY, float InZ, float InVerticalFovDegrees, bool InOrthographic, float InOrthographicSize )
+    {
+        const float dx = InX - InOutState.Position[0];
+        const float dy = InY - InOutState.Position[1];
+        const float dz = InZ - InOutState.Position[2];
+        const float travel = std::sqrt( dx * dx + dy * dy + dz * dz );
+        const float viewScale = InOrthographic ? InOrthographicSize : std::tan( InVerticalFovDegrees * 0.5f * 3.14159265f / 180.f );
+
+        bool cut = false;
+        if( InOutState.Valid )
+        {
+            const float narrow = std::min( viewScale, InOutState.ViewScale );
+            const float wide = std::max( viewScale, InOutState.ViewScale );
+            cut = ( travel > kLodCutDistance && travel > kLodCutTravelRatio * InOutState.Travel )
+                || InOrthographic != InOutState.Orthographic
+                || ( narrow > 0.f && wide > narrow * kLodCutZoom );
+        }
+        InOutState.Position[0] = InX;
+        InOutState.Position[1] = InY;
+        InOutState.Position[2] = InZ;
+        InOutState.ViewScale = viewScale;
+        // A cut's jump counts as travel too: a camera that starts off fast is a cut once, not on
+        // every frame after.
+        InOutState.Travel = travel;
+        InOutState.Orthographic = InOrthographic;
+        InOutState.Valid = true;
+        return cut;
+    }
 }

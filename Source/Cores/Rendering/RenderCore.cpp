@@ -578,7 +578,21 @@ void RenderCore::Update( const UpdateContext& inUpdateContext )
     }
     const float lodBias = LodBias;
     const double now = inUpdateContext.GetTotalTime();
-    const float lodCrossfade = LodCrossfadeSeconds;
+    // On a cut (the camera levels are picked for jumped: another shot, a teleport, another camera
+    // made main, a snap zoom) levels snap, and the fades in flight end with it. Left to fade, every
+    // mesh whose level changed is rebuilt and drawn on its own, both levels at once, for the next
+    // LodCrossfadeSeconds: thousands of them after a cut across a dense scene.
+    bool lodCameraCut = false;
+    if( lodCamera )
+    {
+        lodCameraCut = Moonlight::StepLodCamera( m_lodCameraState, lodCamera->Position.x, lodCamera->Position.y, lodCamera->Position.z, lodCamera->FOV,
+            lodCamera->Projection == Moonlight::ProjectionType::Orthographic, lodCamera->OrthographicSize );
+    }
+    else
+    {
+        m_lodCameraState.Valid = false;
+    }
+    const float lodCrossfade = lodCameraCut ? 0.f : LodCrossfadeSeconds;
     const float fadeStep = m_occluderFadeRate * inUpdateContext.GetDeltaTime();
     UpdateOccluderFades();
     const auto selectLod = [&]( const Moonlight::MeshData* InMesh, const AABB& InWorldBounds ) -> uint8_t {
@@ -1270,7 +1284,23 @@ void RenderCore::Update( const UpdateContext& inUpdateContext )
                             // A new level fades in over the old one through complementary dithers
                             // (ME-279), rather than popping.
                             float crossfade = 1.f;
-                            Moonlight::StepLodCrossfade( model.m_lodCrossfade, lod, now, lodCrossfade, crossfade );
+                            // A mesh that jumped since its last command (scenery on a loop sent
+                            // back to its start, a teleport) snaps to its level, like everything
+                            // does on a camera cut: the level it showed belongs to where it was.
+                            float crossfadeSeconds = lodCrossfade;
+                            if( crossfadeSeconds > 0.f && id < meshCache.Commands.size() )
+                            {
+                                const Moonlight::MeshCommand& before = meshCache.Commands[id];
+                                if( before.ID == item.Owner->GetId().Value() && before.SingleMesh == model.MeshReferece )
+                                {
+                                    const glm::vec3 jump = glm::vec3( meshMatrix[3] ) - glm::vec3( before.Transform[3] );
+                                    if( glm::dot( jump, jump ) > Moonlight::kLodCutDistance * Moonlight::kLodCutDistance )
+                                    {
+                                        crossfadeSeconds = 0.f;
+                                    }
+                                }
+                            }
+                            Moonlight::StepLodCrossfade( model.m_lodCrossfade, lod, now, crossfadeSeconds, crossfade );
                             lod = model.m_lodCrossfade.Shown;
                             Moonlight::FillMeshCommand( command, model.MeshReferece, model.MeshMaterial, lod );
                             // Occluders between an OccluderFade camera and its target dither away.
