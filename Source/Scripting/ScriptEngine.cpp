@@ -108,7 +108,7 @@ namespace
     std::mutex gDiagnosticsMutex;
     std::vector<ScriptEngine::BuildDiagnostic> gBuildDiagnostics;
 
-
+#if USING( ME_TOOLS )
     void SetBuildDiagnostics( std::vector<ScriptEngine::BuildDiagnostic> InDiagnostics )
     {
         std::lock_guard<std::mutex> lock( gDiagnosticsMutex );
@@ -148,20 +148,24 @@ namespace
             CLog::Log( CLog::LogType::Error, "Scripts: " + InWhat + "\n" + InOutput );
         }
     }
+#endif
 
     // Hot reload: a rebuild runs on a worker thread; the swap happens on the main thread.
     std::thread gBuildThread;
     std::atomic<bool> gBuildRunning{ false };
     std::atomic<bool> gBuildDone{ false };
+#if USING( ME_TOOLS )
     bool gBuildSucceeded = false;
     bool gReloadQueued = false;
     // ME-311: the inspector's button asked (RequestReload( true )): its build swaps in even while
     // PollReload is told to hold builds (a network session); cleared once it has.
     bool gExplicitReload = false;
     bool gHeldBuildLogged = false;
+#endif
     std::mutex gBuildMutex;
     std::string gBuildLog;
 
+#if USING( ME_TOOLS )
     const char* BuildConfiguration()
     {
 #if USING( ME_DEBUG )
@@ -192,6 +196,7 @@ namespace
         return "";
 #endif
     }
+#endif
 
 
     // One script build at a time per project, across processes (ME-311). Every tools process of a

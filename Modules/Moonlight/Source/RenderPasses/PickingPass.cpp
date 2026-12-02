@@ -109,10 +109,6 @@ void PickingPass::Render( ::BGFXRenderer* inRenderer, CameraData* inCamData, Fra
 
     bgfx::setViewName( RENDER_PASS_ID, "Picking Pass" );
 
-    // Set view and projection matrix for view 0.
-    Matrix4 view = camera.View;
-    //bx::mtxLookAt(view, eye, at, up);
-
     // #TODO: remove this custom code and rely on camera data
     Matrix4 proj;
     if( camera.Projection == Moonlight::ProjectionType::Perspective )

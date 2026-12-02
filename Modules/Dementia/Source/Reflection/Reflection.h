@@ -575,7 +575,7 @@ private:
         static const ::Reflection::TypeInfo& s_typeInfo = ::Reflection::BuildType<Type>( #Type,    \
             []( ::Reflection::TypeBuilder<Type>& builder )                                          \
             {                                                                                       \
-                using ReflectedType = Type;                                                         \
+                using ReflectedType [[maybe_unused]] = Type;                                        \
                 (void)builder;
 
 #define ME_FIELD( member ) builder.template Field<&ReflectedType::member>( #member )

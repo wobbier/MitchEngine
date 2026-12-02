@@ -792,7 +792,7 @@ void Model::OnEditorInspect()
 
         if( ImGui::BeginDragDropTarget() )
         {
-            if( const ImGuiPayload* payload = ImGui::AcceptDragDropPayload( AssetDescriptor::kDragAndDropPayload ) )
+            if( ImGui::AcceptDragDropPayload( AssetDescriptor::kDragAndDropPayload ) )
             {
                 const AssetDescriptor* _p = AssetDescriptor::GetDragged();
                 if( !_p ) return;

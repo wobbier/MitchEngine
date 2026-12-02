@@ -847,7 +847,7 @@ SharedPtr<MetaBase> ResourceCache::LoadMetadata( const Path& filePath )
 
         metadata = it->second( filePath );
 
-        bool hasValidMeta = false;
+        [[maybe_unused]] bool hasValidMeta = false; // Read by the editor only.
         // A cooked tree ships no .meta files: the cooker folded the settings into its registry.
         const json* cookedMeta = metaPath.Exists ? nullptr : CookedAssets::Get().FindMeta( CacheKey( filePath ) );
         if( cookedMeta )

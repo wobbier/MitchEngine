@@ -37,7 +37,8 @@ void TerrainWidget::InitRecovery()
     auto& actions = EditorActions::Get();
     actions.Register( { "Terrain.Recovery", "Terrain Recovery...", "Terrain", 0, 0, [this]() { ScanRecoveries(); m_showRecoveryRequested = true; } } );
     actions.Register( { "Terrain.Snapshot", "Save Terrain Recovery Now", "Terrain", 0, 0, [this]() {
-        if( m_active ) m_active->EndStroke(); WriteRecoveries();
+        if( m_active ) m_active->EndStroke();
+        WriteRecoveries();
     }, [this]() { return !IsPlaying() && HasUnsaved() && !m_recoveryDirectory.empty(); } } );
 }
 

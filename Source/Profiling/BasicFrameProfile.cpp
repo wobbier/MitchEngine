@@ -92,15 +92,9 @@ void FrameProfile::Render( const Vector2& inPosition, const Vector2& inSize )
         ImDrawList* draw_list = ImGui::GetWindowDrawList();
 
         const ImVec2 p = ImGui::GetCursorScreenPos();
-        static ImVec4 col2 = ImVec4( 1.0f, .5f, 1.0f, 1.0f );
-        static ImVec4 col3 = ImVec4( .5f, 1.f, 1.0f, 1.0f );
         {
-            ImU32 col322 = ImColor( col2 );
-            ImU32 col323 = ImColor( col3 );
             float x = p.x, y = p.y;
 
-            float sz = 50.f;
-            //draw_list->AddRectFilled(ImVec2(x, y), ImVec2(x + ImGui::GetWindowSize().x, y + sz), col322);
             float previousX = 0;
             // Bar scale: a frame at the cap (or 144 Hz when uncapped) fills the bar.
             const float targetFPS = 1.f / ( GetEngine().GetMaxFrameRate() > 0.f ? GetEngine().GetMaxFrameRate() : 144.f );

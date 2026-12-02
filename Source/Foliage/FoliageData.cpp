@@ -75,7 +75,8 @@ namespace Foliage
             for( const auto& v : value["Instances"] )
             {
                 Instance i; i.ID = Identity( v.at( "ID" ) ); const auto species = Identity( v.at( "Species" ) );
-                if( species >= data.Palette.size() ) throw std::runtime_error( "Invalid foliage species" ); i.SpeciesIndex = uint32_t( species );
+                if( species >= data.Palette.size() ) throw std::runtime_error( "Invalid foliage species" );
+                i.SpeciesIndex = uint32_t( species );
                 const auto& tile = v.at( "Tile" ); const auto& p = v.at( "Position" ); const auto& n = v.at( "Normal" );
                 if( tile.size() != 2 || p.size() != 3 || n.size() != 3 ) throw std::runtime_error( "Invalid foliage coordinate" );
                 i.Tile = { TileCoordinate( tile[0] ), TileCoordinate( tile[1] ) }; i.Position = { p[0].get<float>(), p[1].get<float>(), p[2].get<float>() };

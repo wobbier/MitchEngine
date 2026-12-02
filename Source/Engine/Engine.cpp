@@ -324,7 +324,7 @@ void Engine::Init( Game* game )
     Path engineCfg( "Assets\\Config\\Engine.cfg" );
 
 #if USING( ME_EDITOR )
-    if( engineCfg.FullPath.rfind( "Engine" ) != -1 )
+    if( engineCfg.FullPath.rfind( "Engine" ) != std::string::npos )
     {
         Path gameEngineCfgPath( "Assets\\Config\\Engine.cfg", true );
         if( !gameEngineCfgPath.Exists )

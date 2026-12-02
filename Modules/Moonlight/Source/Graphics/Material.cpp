@@ -17,10 +17,10 @@ namespace Moonlight
 
     Material::Material( const std::string& MaterialTypeName, const std::string& ShaderPath )
         : Resource( Path( ShaderPath ) )
-        , Textures( TextureType::Count, nullptr )
         , DiffuseColor( 1.f, 1.f, 1.f )
         , Tiling( 1.f, 1.f )
         , Offset( 0.f, 0.f )
+        , Textures( TextureType::Count, nullptr )
         , TypeName( MaterialTypeName )
     {
         LoadShader( ShaderPath );
@@ -399,23 +399,6 @@ namespace Moonlight
                     static bool ViewTexture = true;
                     if( ImGui::BeginPopupModal( "ViewTexture", &ViewTexture, ImGuiWindowFlags_MenuBar ) )
                     {
-                        if( texture )
-                        {
-                            // Get the current cursor position (where your window is)
-                            ImVec2 pos = ImGui::GetCursorScreenPos();
-                            ImVec2 maxPos = ImVec2( pos.x + ImGui::GetWindowSize().x, pos.y + ImGui::GetWindowSize().y );
-                            Vector2 RenderSize = Vector2( ImGui::GetWindowSize().x, ImGui::GetWindowSize().y );
-
-                            // Ask ImGui to draw it as an image:
-                            // Under OpenGL the ImGUI image type is GLuint
-                            // So make sure to use "(void *)tex" but not "&tex"
-                            /*ImGui::GetWindowDrawList()->AddImage(
-                                (void*)texture->TexHandle,
-                                ImVec2(pos.x, pos.y),
-                                ImVec2(maxPos));*/
-                                //ImVec2(WorldViewRenderSize.X() / RenderSize.X(), WorldViewRenderSize.Y() / RenderSize.Y()));
-
-                        }
                         if( ImGui::Button( "Close" ) )
                         {
                             ViewTexture = false;
@@ -440,7 +423,7 @@ namespace Moonlight
 
                 if( ImGui::BeginDragDropTarget() )
                 {
-                    if( const ImGuiPayload* payload = ImGui::AcceptDragDropPayload( AssetDescriptor::kDragAndDropPayload ) )
+                    if( ImGui::AcceptDragDropPayload( AssetDescriptor::kDragAndDropPayload ) )
                     {
                         AssetDescriptor* _p = AssetDescriptor::GetDragged();
                         if( !_p ) return;

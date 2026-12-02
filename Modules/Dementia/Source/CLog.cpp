@@ -113,7 +113,7 @@ bool CLog::LogMessage( CLog::LogType priority, std::string message )
     const double timestamp = std::chrono::duration<double>( std::chrono::steady_clock::now() - kLogStartTime ).count();
     const uint32_t threadId = CurrentThreadId();
 
-    int color = 15;
+    [[maybe_unused]] int color = 15; // Win64 console attribute
     const char* ansiColor = "\033[0m";
     std::string type;
     switch( priority )

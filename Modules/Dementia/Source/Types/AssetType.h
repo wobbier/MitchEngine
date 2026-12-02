@@ -25,7 +25,7 @@ enum class AssetType : unsigned int
 };
 
 namespace {
-    std::string AssetTypeToString( AssetType InType )
+    inline std::string AssetTypeToString( AssetType InType )
     {
         switch( InType )
         {

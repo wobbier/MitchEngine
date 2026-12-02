@@ -143,11 +143,6 @@ namespace
 		style.Colors[ImGuizmo::HATCHED_AXIS_LINES] = ImVec4(0.f, 0.f, 0.f, 0.f);
 	}
 
-	ImVec2 ToImVec2(const Vector2& v)
-	{
-		return ImVec2(v.x, v.y);
-	}
-
 	bool ToolbarToggle(const char* label, bool active, const char* tooltip)
 	{
 		if (active)
@@ -1093,10 +1088,15 @@ void SceneViewWidget::DrawManipulator()
 #if defined(_MSC_VER)
 #pragma warning(push)
 #pragma warning(disable : 4996)
+#else
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wdeprecated-declarations"
 #endif
 	ImGuizmo::SetID(0);
 #if defined(_MSC_VER)
 #pragma warning(pop)
+#else
+#pragma GCC diagnostic pop
 #endif
 	ImGuizmo::SetRect(m_viewportScreenMin.x, m_viewportScreenMin.y, m_viewportScreenSize.x, m_viewportScreenSize.y);
 	ApplyGizmoStyle(GizmoSelectionColor(ImGuizmo::IsUsing() ? ImGuizmo::GetActiveHandleType() : ImGuizmo::GetHoveredHandleType()));

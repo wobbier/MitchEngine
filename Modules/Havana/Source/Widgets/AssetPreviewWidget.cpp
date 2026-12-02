@@ -83,8 +83,6 @@ void AssetPreviewWidget::Render()
 		if (bgfx::isValid(ViewTexture->TexHandle))
 		{
 			ImGui::SetCursorPos(ImVec2(SceneViewRenderLocation.x, SceneViewRenderLocation.y));
-			ImVec2 maxPos = ImVec2(SceneViewRenderLocation.x + ImGui::GetWindowSize().x, SceneViewRenderLocation.y + ImGui::GetWindowSize().y);
-
 			ImGui::Image(ViewTexture->TexHandle,
 				ImVec2(viewportRenderSize.x * scale, (viewportRenderSize.y * scale)),
 				ImVec2(0, 0),

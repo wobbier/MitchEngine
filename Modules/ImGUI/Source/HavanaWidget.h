@@ -76,8 +76,8 @@ public:
 //    std::map<std::string, CreateFunc> m_registeredWidgets;
 //};
 //
-//#define ME_REGISTER_EDITOR_WIDGET( ClassName ) \
-//    namespace { \
-//        UniquePtr<HavanaWidget> Create##ClassName() { return MakeUnique<ClassName>(); } \
-//        bool Registered##ClassName = EditorWidgetRegistry::GetInstance().RegisterWidget( #ClassName, Create##ClassName ); \
+//#define ME_REGISTER_EDITOR_WIDGET( ClassName )
+//    namespace {
+//        UniquePtr<HavanaWidget> Create##ClassName() { return MakeUnique<ClassName>(); }
+//        bool Registered##ClassName = EditorWidgetRegistry::GetInstance().RegisterWidget( #ClassName, Create##ClassName );
 //    }

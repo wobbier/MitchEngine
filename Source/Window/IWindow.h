@@ -38,6 +38,7 @@ inline bool ParseWindowMode( std::string InText, WindowMode& OutMode )
 class IWindow
 {
 public:
+    virtual ~IWindow() = default;
     virtual bool ShouldClose() = 0;
     virtual void ParseMessageQueue() = 0;
     virtual Vector2 GetSize() const = 0;

@@ -32,8 +32,8 @@ std::string BaseCore::CleanCoreName( const char* rawName )
 }
 
 BaseCore::BaseCore( const char* CompName, const ComponentFilter& Filter )
-    : Name( CleanCoreName( CompName ) )
-    , CompFilter( Filter )
+    : CompFilter( Filter )
+    , Name( CleanCoreName( CompName ) )
 {
 }
 

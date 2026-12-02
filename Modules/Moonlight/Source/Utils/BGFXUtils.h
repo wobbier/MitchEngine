@@ -11,8 +11,6 @@
 
 namespace Moonlight
 {
-    static bx::FileReaderI* s_fileReader;
-    static bx::FileWriterI* s_fileWriter;
 
     static bx::AllocatorI* s_allocator3 = new bx::DefaultAllocator();
     typedef bx::StringT<&s_allocator3> String;

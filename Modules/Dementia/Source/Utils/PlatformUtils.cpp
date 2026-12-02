@@ -79,7 +79,7 @@ void PlatformUtils::SystemCall( const Path& inFilePath, const std::string& inArg
     SetCurrentDirectory( StringUtils::ToWString( ProgramPath ).c_str() );
 #else
     std::string progArgs = "\"" + inFilePath.FullPath + "\" " + inArgs;
-    std::system( progArgs.c_str() );
+    [[maybe_unused]] const int status = std::system( progArgs.c_str() ); // No result to report: the call returns void.
 #endif
 }
 
@@ -171,7 +171,8 @@ void PlatformUtils::RunDetached( const std::string& inCommand )
 #if USING( ME_PLATFORM_WIN64 )
     std::system( ( "start \"\" " + inCommand ).c_str() );
 #elif USING( ME_PLATFORM_LINUX ) || USING( ME_PLATFORM_MACOS )
-    std::system( ( inCommand + " >/dev/null 2>&1 &" ).c_str() );
+    // Backgrounded by the shell: the status only says whether the shell started.
+    [[maybe_unused]] const int status = std::system( ( inCommand + " >/dev/null 2>&1 &" ).c_str() );
 #endif
 }
 

@@ -94,7 +94,8 @@ void TerrainCore::SyncStreams()
         {
             terrain.m_data = terrain.m_resource->GetData(); terrain.m_stream.reset();
             terrain.m_valid = false; terrain.m_error = "Invalid terrain streaming budgets or demand radius";
-            if( terrain.Collision ) m_collisionReady = false; continue;
+            if( terrain.Collision ) m_collisionReady = false;
+            continue;
         }
         const auto archive = terrain.m_resource->GetArchive();
         auto& cache = m_streams[archive.get()]; if( !cache ) cache = std::make_shared<TerrainData::TerrainStreamCache>( archive ); terrain.m_stream = cache;

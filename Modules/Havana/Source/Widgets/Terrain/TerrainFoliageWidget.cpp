@@ -166,7 +166,8 @@ bool TerrainWidget::ReprojectFoliage()
         before.push_back( i ); i.Position.y = hit.Height + FoliageBrush.HeightOffset; i.Normal = hit.Normal; after.push_back( i );
     }
     if( !foliage->SetData( data ) ) return false;
-    if( !before.empty() ) UndoStack::Get().Push( std::make_unique<FoliageCommand>( entity->GetGUID(), after, before, data.NextID, data.NextID ) ); return true;
+    if( !before.empty() ) UndoStack::Get().Push( std::make_unique<FoliageCommand>( entity->GetGUID(), after, before, data.NextID, data.NextID ) );
+    return true;
 }
 
 
@@ -208,7 +209,9 @@ void TerrainWidget::DrawFoliage()
             ImGui::PopID();
         }
         ImGui::Text( "%zu / %zu instances", data.Instances.size(), Foliage::MaxInstances );
-        if( ImGui::Button( "Clear selected" ) ) ClearFoliage( false ); ImGui::SameLine(); if( ImGui::Button( "Clear all" ) ) ClearFoliage( true );
+        if( ImGui::Button( "Clear selected" ) ) ClearFoliage( false );
+        ImGui::SameLine();
+        if( ImGui::Button( "Clear all" ) ) ClearFoliage( true );
         if( !foliage->GetError().empty() ) ImGui::TextWrapped( "%s", foliage->GetError().c_str() );
     }
     ImGui::SeparatorText( "Foliage brush" );
