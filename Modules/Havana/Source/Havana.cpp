@@ -67,6 +67,7 @@
 #include "Widgets/SequenceWidget.h"
 #include "Widgets/ProfilerWidget.h"
 #include "Widgets/NetDebuggerWidget.h"
+#include "Widgets/DebugPanelsWidget.h"
 #include "Widgets/SettingsWidgets.h"
 #include "Widgets/BuildGameWidget.h"
 #include "Widgets/OpenProjectWidget.h"
@@ -183,6 +184,11 @@ Havana::Havana( Engine* GameEngine, EditorApp* app )
     NetDebugger.reset( new NetDebuggerWidget( app ) );
     RegisteredWidgets.push_back( NetDebugger );
 
+#if USING( ME_DEBUG_PANELS )
+    DebugPanelsView.reset( new DebugPanelsWidget() );
+    RegisteredWidgets.push_back( DebugPanelsView );
+#endif
+
     Preferences.reset( new PreferencesWidget() );
     RegisteredWidgets.push_back( Preferences );
 
@@ -224,6 +230,9 @@ Havana::Havana( Engine* GameEngine, EditorApp* app )
     actions.Register( { "File.ProjectHub", "Project Hub...", "File", 0, 0, [app]() { app->RequestProjectHub(); } } );
     actions.Register( { "View.Profiler", "Profiler", "View", 0, 0, [this]() { ShowWidget( "Profiler" ); } } );
     actions.Register( { "View.NetDebugger", "Net Debugger", "View", 0, 0, [this]() { ShowWidget( "Net Debugger" ); } } );
+#if USING( ME_DEBUG_PANELS )
+    actions.Register( { "View.DebugPanels", "Debug Panels", "View", 0, 0, [this]() { ShowWidget( "Debug Panels" ); } } );
+#endif
     actions.Register( { "View.ErrorList", "Error List", "View", 0, 0, [this]() { ShowWidget( "Error List" ); } } );
     ReflectionUI::RegisterDefaultDrawers();
     LightInspector::Register();
@@ -613,6 +622,9 @@ void Havana::NewFrame()
     Sequencer->Render();
     Profiler->Render();
     NetDebugger->Render();
+#if USING( ME_DEBUG_PANELS )
+    DebugPanelsView->Render();
+#endif
     Preferences->Render();
     ProjectSettingsView->Render();
     BuildGameView->Render();

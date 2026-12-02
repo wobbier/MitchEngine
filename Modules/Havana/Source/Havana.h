@@ -32,6 +32,7 @@ class UIDesignerWidget;
 class WhatsNewWidget;
 class ProfilerWidget;
 class NetDebuggerWidget;
+class DebugPanelsWidget;
 class PreferencesWidget;
 class ProjectSettingsWidget;
 class BuildGameWidget;
@@ -183,6 +184,7 @@ private:
 	SharedPtr<WhatsNewWidget> WhatsNew;
 	SharedPtr<ProfilerWidget> Profiler;
 	SharedPtr<NetDebuggerWidget> NetDebugger;
+	SharedPtr<DebugPanelsWidget> DebugPanelsView;
 	SharedPtr<PreferencesWidget> Preferences;
 	SharedPtr<ProjectSettingsWidget> ProjectSettingsView;
 	SharedPtr<BuildGameWidget> BuildGameView;

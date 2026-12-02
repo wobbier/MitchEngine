@@ -80,6 +80,7 @@
 #include "Core/CommandLine.h"
 #include "Mods/Mods.h"
 #include "Engine/DevConsole.h"
+#include "Engine/DebugPanels.h"
 #include "Engine/HeatmapOverlay.h"
 #include "Core/CrashHandler.h"
 #include "Resource/AssetMetaCache.h"
@@ -1194,6 +1195,10 @@ void Engine::Run()
 #if USING( ME_IMGUI )
                 // PLAY-10: ~ opens the developer console.
                 DevConsole::Get().UpdateAndDraw( GetInput().WasKeyPressed( KeyCode::Tilde ) );
+#if USING( ME_DEBUG_PANELS )
+                // F4: the debug panels overlay, the panels any code registered (DebugPanels.h).
+                DebugPanels::Get().UpdateAndDraw( GetInput().WasKeyPressed( KeyCode::F4 ) );
+#endif
                 // ME-316: the replay viewer's windows while Player --replay plays.
                 m_netLaunch.DrawReplayControls( *Net );
                 // NET-7: the Net Debugger (--net-debugger, console "net debugger") for a client session.

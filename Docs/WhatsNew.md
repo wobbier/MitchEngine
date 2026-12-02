@@ -2,6 +2,10 @@
 
 > Shown by Help > What's New, and once by itself whenever this page changes (ED-3). Newest first.
 
+## December 2026: debug panels
+
+- **F4** in a Debug or Release game build opens a window of debug panels that your code registers: `DebugPanels::Get().Add( "Tab/Title", [this]() { ImGui::... } )` returns a handle, and the panel goes when the handle does. Each first part of the path is a tab, each panel a collapsing section. The editor shows the same panels in **View > Debug Panels**. Retail and Profile builds leave it out; guard your panels with `#if USING( ME_DEBUG_PANELS )`. `--debug-panels` starts it open.
+
 ## December 2026: tree leaves
 
 - MitchTree leaf cards are cut to the outline of the twig or spray they picture instead of being drawn as its whole rectangle, most of which the alpha test threw away. A full-detail card covers about half the area it did for about the same triangles (four to six where it had four), and the simplified levels' cards about a fifth less for the same two. Trees with a generated leaf texture get it without a change, and look the same. **Leaves > Fit Cards** in the MitchTree editor switches it off for a recipe.
