@@ -29,6 +29,15 @@ SAMPLER2D(s_cloudWeather, 6);
 #define CLOUD_TOWER_STEPS 14
 #define CLOUD_TOWER_CELLS 14
 
+// The march (cloudLayerMarch): the fine step is a fraction of the layer's depth near the viewer and
+// of the distance further off, at the full budget of CLOUD_FULL_STEPS iterations (fewer: coarser).
+#define CLOUD_FULL_STEPS 128.0
+#define CLOUD_STEP_DEPTH 0.05     // of the layer's depth
+#define CLOUD_STEP_DISTANCE 0.025 // of the distance from the viewer
+#define CLOUD_STEP_OPAQUE 2.0     // times longer still, by the time the cloud in front lets nothing through
+#define CLOUD_COARSE 4.0          // a coarse step, in fine steps
+#define CLOUD_FINE_EMPTY 6        // clear fine samples in a row before the march goes coarse again
+
 float cloudRemap(float _value, float _low, float _high)
 {
 	return (_value - _low) / max(_high - _low, 1e-4);
@@ -57,6 +66,12 @@ float cloudClearing(vec3 _pos)
 float cloudHeight(vec3 _pos)
 {
 	return (length(_pos) - SKY_BOTTOM_RADIUS - u_cloudLayer.x) / (u_cloudLayer.y - u_cloudLayer.x);
+}
+
+// The fine step (km) _t kilometres along a ray.
+float cloudStep(float _t, float _thickness, float _scale)
+{
+	return max(_thickness * CLOUD_STEP_DEPTH, _t * CLOUD_STEP_DISTANCE) * _scale;
 }
 
 // Vertical profile by cloud type (0 low stratus .. 1 towering cumulus): flat bases, rounded tops
@@ -228,14 +243,14 @@ float cloudLightScattering(float _depth, float _cosTheta)
 }
 
 // Optical depth of cloud between _pos and the light (samples spaced further apart as they go).
-float cloudLightDepth(vec3 _pos, vec3 _lightDir)
+float cloudLightDepth(vec3 _pos, vec3 _lightDir, float _samples)
 {
 	float stepLength = (u_cloudLayer.y - u_cloudLayer.x) * 0.04;
 	float depth = 0.0;
 	vec3 pos = _pos;
 	for (int i = 0; i < 8; ++i)
 	{
-		if (float(i) >= u_cloudMarch.y)
+		if (float(i) >= _samples)
 		{
 			break;
 		}
@@ -246,6 +261,11 @@ float cloudLightDepth(vec3 _pos, vec3 _lightDir)
 			break;
 		}
 		depth += cloudDensity(pos, height, i < 2) * stepLength;
+		// (No light gets through that much cloud: the rest of the way makes no difference.)
+		if (depth * u_cloudLayer.w > 8.0)
+		{
+			break;
+		}
 		stepLength *= 1.8;
 	}
 	return depth * u_cloudLayer.w;
@@ -309,6 +329,15 @@ vec3 cloudDirectLight(vec3 _pos, float _sunDepth, float _moonDepth, float _cosSu
 	return light;
 }
 
+// Whether the moon's light on the clouds is worth marching towards: not next to a sun a hundred
+// times brighter where the viewer is (a daytime moon cost every sample a second light march).
+bool cloudMoonLit(vec3 _origin)
+{
+	float moon = dot(u_skyMoonColor.rgb * skyLightTransmittance(_origin, u_skyMoon.xyz, u_skyMoon.w), vec3_splat(1.0));
+	float sun = dot(u_skySunColor.rgb * skySolarVisibility(_origin) * skyLightTransmittance(_origin, u_skySun.xyz, u_skySun.w), vec3_splat(1.0));
+	return dot(u_skyMoonColor.rgb, vec3_splat(1.0)) > 0.0 && moon > sun * 0.01;
+}
+
 // Far clouds dissolve into the haze in front of them: the sky's light, added where the cloud hides
 // the sky. The cloud stays as opaque as it is, so what lies beyond the atmosphere (the sun, the
 // moon and the stars) doesn't show through it. The march stops once almost nothing gets through:
@@ -341,30 +370,58 @@ vec4 cloudLayerMarch(vec3 _origin, vec3 _dir, float _jitter, vec3 _skyAbove, vec
 
 	vec3 sunDir = u_skySun.xyz;
 	vec3 moonDir = u_skyMoon.xyz;
-	bool moonLit = dot(u_skyMoonColor.rgb, vec3_splat(1.0)) > 0.0;
+	bool moonLit = cloudMoonLit(_origin);
 	float cosSun = dot(_dir, sunDir);
 	float cosMoon = dot(_dir, moonDir);
 
+	// Steps grow with the distance (a far cloud needs no finer than a near one on screen) and with
+	// the layer's depth. Clear air is crossed in coarse steps of the shape alone; where one finds
+	// cloud the march backs up and goes on in fine steps, eroded and lit, until it has been out of
+	// cloud for a while. A level ray runs tens of kilometres through a layer a few hundred metres
+	// deep: in even steps its samples landed a kilometre apart, deep inside the first cloud or
+	// clean through it, which is noise from one frame to the next and no shape at all.
 	float steps = u_cloudMarch.x;
-	float dt = (end - start) / steps;
-	float t = start + dt * _jitter;
+	float stepScale = CLOUD_FULL_STEPS / steps;
+	float thickness = u_cloudLayer.y - u_cloudLayer.x;
+	float t = start + cloudStep(start, thickness, stepScale) * CLOUD_COARSE * _jitter;
 	vec3 luminance = vec3_splat(0.0);
 	float transmittance = 1.0;
 	float distanceSum = 0.0;
 	float distanceWeight = 0.0;
+	bool fine = false;
+	int empty = 0;
 	for (int i = 0; i < 128; ++i)
 	{
-		if (float(i) >= steps || transmittance < 0.01)
+		if (float(i) >= steps || t >= end || transmittance < 0.01)
 		{
 			break;
 		}
+		// Longer steps, lit by fewer samples, behind cloud that already hides most of them.
+		float dt = cloudStep(t, thickness, stepScale) * (1.0 + CLOUD_STEP_OPAQUE * (1.0 - transmittance));
+		float lightSamples = transmittance > 0.35 ? u_cloudMarch.y : ceil(u_cloudMarch.y * 0.5);
 		vec3 pos = _origin + _dir * t;
 		float height = cloudHeight(pos);
+		if (!fine)
+		{
+			dt *= CLOUD_COARSE;
+			if (cloudDensity(pos, height, false) > 0.0)
+			{
+				t = max(t - dt, start);
+				fine = true;
+				empty = 0;
+			}
+			else
+			{
+				t += dt;
+			}
+			continue;
+		}
 		float density = cloudDensity(pos, height, true);
 		if (density > 0.0)
 		{
+			empty = 0;
 			float extinction = density * u_cloudLayer.w;
-			vec3 light = cloudDirectLight(pos, cloudLightDepth(pos, sunDir), moonLit ? cloudLightDepth(pos, moonDir) : 0.0, cosSun, cosMoon, moonLit);
+			vec3 light = cloudDirectLight(pos, cloudLightDepth(pos, sunDir, lightSamples), moonLit ? cloudLightDepth(pos, moonDir, lightSamples) : 0.0, cosSun, cosMoon, moonLit);
 			// The cloud above hides part of the sky from its lower reaches.
 			vec3 source = light + _skyAbove * mix(0.3, 1.0, saturate(height)) + _groundBelow * saturate(1.0 - height);
 			float stepTransmittance = exp(-extinction * dt);
@@ -373,6 +430,10 @@ vec4 cloudLayerMarch(vec3 _origin, vec3 _dir, float _jitter, vec3 _skyAbove, vec
 			distanceSum += t * absorbed;
 			distanceWeight += absorbed;
 			transmittance *= stepTransmittance;
+		}
+		else if (++empty >= CLOUD_FINE_EMPTY)
+		{
+			fine = false;
 		}
 		t += dt;
 	}
@@ -421,7 +482,7 @@ vec4 cloudTowerMarch(vec3 _origin, vec3 _dir, float _jitter, vec3 _skyAbove, vec
 
 	vec3 sunDir = u_skySun.xyz;
 	vec3 moonDir = u_skyMoon.xyz;
-	bool moonLit = dot(u_skyMoonColor.rgb, vec3_splat(1.0)) > 0.0;
+	bool moonLit = cloudMoonLit(_origin);
 	float cosSun = dot(_dir, sunDir);
 	float cosMoon = dot(_dir, moonDir);
 
@@ -457,19 +518,39 @@ vec4 cloudTowerMarch(vec3 _origin, vec3 _dir, float _jitter, vec3 _skyAbove, vec
 				float s = sqrt(discriminant);
 				float t0 = max((-b - s) / a, 0.0);
 				float t1 = min((-b + s) / a, limit);
-				float dt = (t1 - t0) / float(CLOUD_TOWER_STEPS);
-				float t = t0 + dt * _jitter;
-				for (int i = 0; i < CLOUD_TOWER_STEPS; ++i)
+				// Coarse steps of the shape alone across its bounds, fine ones (eroded, lit) from
+				// where one finds cloud: see cloudLayerMarch.
+				float coarse = (t1 - t0) / float(CLOUD_TOWER_STEPS);
+				float t = t0 + coarse * _jitter;
+				bool fine = false;
+				int empty = 0;
+				for (int i = 0; i < CLOUD_TOWER_STEPS * 4; ++i)
 				{
-					if (t1 <= t0 || transmittance < 0.01)
+					if (t1 <= t0 || t >= t1 || transmittance < 0.01)
 					{
 						break;
 					}
 					vec3 pos = _origin + _dir * t;
 					float altitude = length(pos) - SKY_BOTTOM_RADIUS;
+					if (!fine)
+					{
+						if (cloudTowerDensity(pos, altitude, tower, anvil, false) > 0.0)
+						{
+							t = max(t - coarse, t0);
+							fine = true;
+							empty = 0;
+						}
+						else
+						{
+							t += coarse;
+						}
+						continue;
+					}
+					float dt = coarse / CLOUD_COARSE;
 					float density = cloudTowerDensity(pos, altitude, tower, anvil, true);
 					if (density > 0.0)
 					{
+						empty = 0;
 						float extinction = density * u_cloudLayer.w;
 						vec3 light = cloudDirectLight(pos, cloudTowerLightDepth(pos, sunDir, tower, anvil), moonLit ? cloudTowerLightDepth(pos, moonDir, tower, anvil) : 0.0, cosSun, cosMoon, moonLit);
 						float height = saturate((altitude - u_cloudLayer.x) / (tower.w - u_cloudLayer.x));
@@ -482,6 +563,10 @@ vec4 cloudTowerMarch(vec3 _origin, vec3 _dir, float _jitter, vec3 _skyAbove, vec
 						distanceSum += t * absorbed;
 						distanceWeight += absorbed;
 						transmittance *= stepTransmittance;
+					}
+					else if (++empty >= CLOUD_FINE_EMPTY)
+					{
+						fine = false;
 					}
 					t += dt;
 				}
@@ -516,7 +601,7 @@ vec4 cloudMarch(vec3 _origin, vec3 _dir, float _jitter)
 {
 	vec3 sunDir = u_skySun.xyz;
 	vec3 moonDir = u_skyMoon.xyz;
-	bool moonLit = dot(u_skyMoonColor.rgb, vec3_splat(1.0)) > 0.0;
+	bool moonLit = cloudMoonLit(_origin);
 
 	// Ambient: the sky above (zenith and around the horizon) and light bounced off the ground below.
 	vec3 skyAbove = skyViewLuminance(vec3(0.0, 1.0, 0.0)) * 0.5

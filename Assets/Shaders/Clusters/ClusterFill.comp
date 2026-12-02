@@ -1,0 +1,41 @@
+// GPU light cluster build, pass 3 of 3 (see ClusterBuild.sh): each cluster writes the indices of the
+// lights it takes, in light order, into its range of the index texture.
+#include "ClusterBuild.sh"
+
+BUFFER_RO(s_clusterCounts, vec4, 1);
+IMAGE2D_WO(s_clusterIndicesOut, r32f, 2);
+
+NUM_THREADS(64, 1, 1)
+void main()
+{
+	uint cluster = gl_GlobalInvocationID.x;
+	if (cluster >= CLUSTER_COUNT)
+	{
+		return;
+	}
+	vec4 entry = s_clusterCounts[cluster];
+	uint first = clusterUint(entry.y);
+	uint kept = clusterUint(entry.z);
+	if (kept == 0u)
+	{
+		return;
+	}
+	vec3 boxMin;
+	vec3 boxMax;
+	clusterBox(cluster, boxMin, boxMax);
+	uint lights = clusterUint(u_clusterBuild.x);
+	uint written = 0u;
+	for (uint i = 0u; i < lights; ++i)
+	{
+		if (written >= kept)
+		{
+			break;
+		}
+		if (clusterTakesLight(i, cluster, boxMin, boxMax))
+		{
+			uint index = first + written;
+			imageStore(s_clusterIndicesOut, ivec2(int(index % CLUSTER_INDEX_WIDTH), int(index / CLUSTER_INDEX_WIDTH)), vec4(clusterLightIndex(i), 0.0, 0.0, 0.0));
+			written += 1u;
+		}
+	}
+}

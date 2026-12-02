@@ -2,6 +2,37 @@
 
 > Shown by Help > What's New, and once by itself whenever this page changes (ED-3). Newest first.
 
+## December 2026: light clusters built on the GPU
+
+- Where compute is available, each camera's clustered light lists are now built by three compute passes instead of on the CPU: the same lists in the same textures, so lighting looks exactly as before. In a concert venue with 42 lights and three cameras this takes the renderer's CPU time for the lists from about 0.7 ms a frame to 0.015 ms, for about 0.03 ms of GPU time a camera. `--no-gpu-light-clusters`, or GPU Light Clusters in RenderCore's inspector, builds them on the CPU as before; without compute the CPU build is used by itself. `--verify-gpu-light-clusters` compares the two builds while the game runs.
+
+## December 2026: froxel fog on transparents
+
+- With froxel fog on (`--froxel-fog`, the renderer's Froxel Fog switch, or a camera's `PostProcess::FroxelFog`), transparent surfaces and particles now take their fog from the same volume as the rest of the scene, so a light shaft in front of glass, smoke or a glow lies over it instead of stopping at it. It covers particles without a shader graph and Standard materials without a separate roughness map (the shader has no sampler stage left for both); other transparents keep the simpler fog. `--no-froxel-fog-forward`, or Froxel Fog On Transparents in RenderCore's inspector, turns it off for comparing. With froxel fog off nothing changes.
+
+## December 2026: volumetric fog caps
+
+- Two new hardware-profile and quality-preset caps for volumetric fog: `MaxVolumetricLightSamples` limits a camera's `VolumetricLightSamples` (the per-light fog march), and `MaxFroxelRows` limits the froxel fog grid's rows, and with them its columns. 0 means no cap, as for every cap. The Steam Deck profile and the **Medium** quality preset now set 4 samples and 60 rows, so a player on Medium sees slightly grainier beams and softer froxel haze; High and Ultra are unchanged. A camera on the per-step march (`VolumetricLightSamples` 0) stays on it under any cap. Both show in Project Settings > Hardware's Feature Caps table.
+- Bar, box and rectangle lights in the per-light fog march (`VolumetricLightSamples`) put their samples only where their light can reach (a capsule around a bar, the box grown by its range, the front of a rectangle and its cone) instead of a sphere around them, so they come closer to the per-step march for the same samples: at 4 samples a rectangle light's error against it went from 12% to 5%. The test scene `Assets/Scenes/Tests/FogLightsCompare.lvl` has one light of each kind in fog.
+
+## December 2026: script field undo
+
+- Editing a C# script's field in the Properties panel is undoable: Ctrl+Z puts the old value back and Ctrl+Y redoes it, one step per drag or typed value, as for C++ components. It also works after Play stops or a hot reload, and for every field type the inspector draws.
+
+## December 2026: hidden screens
+
+- A render texture camera (a feed shown on an in-world screen) also skips its frames while every screen showing it is hidden behind other geometry, not only while the screens are out of shot. The renderer puts a GPU occlusion query on each draw that shows a render texture. The answers come a few frames late, so a screen that comes out from behind something can show its old picture for those frames; a camera cut renders the feeds again from its first frame. It is off by default: turn it on with `--render-texture-occlusion` or in RenderCore's inspector. It works only on Direct3D 11, Direct3D 12 and OpenGL, and has not yet been run on Direct3D. Vulkan (the Linux default) and Metal skip as before: in the version of bgfx the engine uses, Vulkan's occlusion queries stall the GPU and then crash, and Metal's are untested and may be read before they are written.
+
+## December 2026: cheaper spot lights
+
+- A spot light now lands only in the light clusters its cone reaches, not every cluster around its whole beam. Lit surfaces walk far shorter light lists: in a concert venue with 42 lights, mostly long narrow spots, the average list went from 32 lights to 6 and the main opaque pass took half the GPU time, with the same picture. Nothing to change in your scenes; `--cluster-spot-spheres` brings back the old lists for comparisons and `--cluster-stats` logs the main camera's list sizes.
+
+## December 2026: clouds seen from inside and above
+
+- The procedural sky's clouds hold up when you look level through or just over the layer (`ViewerAltitude`, a flying camera). The march now takes small steps where there is cloud and large ones through clear air, so a cloud sea has shape toward the horizon and near clouds and cumulonimbus are no longer stippled.
+- A sky whose hour, cover or viewer height changes steadily no longer flickers: the clouds' frame history is kept while the sky turns and dropped only when it jumps.
+- `ProceduralSkySettings::SceneUnderCloudsBeyond` (runtime, with `SceneUnderClouds`): the scene further than this from the camera lies under the cloud whatever its height, for a faked climb whose far hills would otherwise stand over the cloud sea.
+
 ## December 2026: debug panels
 
 - **F4** in a Debug or Release game build opens a window of debug panels that your code registers: `DebugPanels::Get().Add( "Tab/Title", [this]() { ImGui::... } )` returns a handle, and the panel goes when the handle does. Each first part of the path is a tab, each panel a collapsing section. The editor shows the same panels in **View > Debug Panels**. Retail and Profile builds leave it out; guard your panels with `#if USING( ME_DEBUG_PANELS )`. `--debug-panels` starts it open.

@@ -849,6 +849,13 @@ bool ScriptEngine::IsHandleAlive( int inHandle )
 }
 
 
+void ScriptEngine::UseBridgeForTests( const ScriptBridgeAPI* InBridge )
+{
+    gDotnetAPI = InBridge ? *InBridge : ScriptBridgeAPI{};
+    gAvailable = InBridge != nullptr;
+}
+
+
 void ScriptEngine::Shutdown()
 {
     if( gInitThread.joinable() )

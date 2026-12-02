@@ -29,6 +29,8 @@ namespace Moonlight {
     class PickingPass;
     class PostProcess;
     class ClusterBuilder;
+    class GpuClusterBuilder;
+    class GpuClusterVerifier;
     class EnvironmentLighting;
     class GpuParticleSimulator;
     class GpuParticleSorter;
@@ -262,11 +264,54 @@ public:
     // times cheaper than the march but softens narrow beams (Rendering-Pipeline.md > Fog);
     // --froxel-fog starts with it on.
     bool EnableFroxelFog = false;
+    // Transparents and particles read the froxel volume for the fog in front of them (ME-395), so
+    // light shafts lie over them as over the opaque scene; only while a camera's fog took the
+    // froxel path, and only for the draws whose shaders have a variant for it (stock Standard
+    // materials without a separate roughness map, and Particle.frag; shader graphs and sprites keep
+    // the analytic fog). On by default, so it follows EnableFroxelFog; --no-froxel-fog-forward
+    // turns it off for comparing.
+    bool EnableFroxelFogForward = true;
+
+    // Light cluster lists are built in compute (ME-415, Moonlight::GpuClusterBuilder) where compute
+    // is active, writing the same textures the CPU build fills. Off (--no-gpu-light-clusters, or GPU
+    // Light Clusters under the renderer settings in RenderCore's inspector) builds them on the CPU,
+    // which is also the fallback whenever the GPU build can't run.
+    bool EnableGpuLightClusters = true;
+    // Whether the last camera's lists came from compute.
+    bool IsLastClusterBuildGpu() const { return m_lastClusterBuildGpu; }
+    // --verify-gpu-light-clusters: every 15th frame one camera's GPU lists, or lists for random
+    // lights around it, are copied back and compared with the CPU build's (GpuClusterVerifier); the
+    // result is logged.
+    bool VerifyGpuLightClusters = false;
+
+    // Logs the main camera's light cluster totals every 60th frame (ME-367's measure): lights per
+    // non-empty cluster, the longest list and the assignments. --cluster-stats turns it on. With
+    // the GPU build the totals are the CPU's Prepare only: use --verify-gpu-light-clusters for the
+    // GPU lists' totals.
+    bool LogClusterStats = false;
+    // With LogClusterStats: the CPU time of every camera's cluster build and its two texture
+    // uploads since the last log line, and how many builds that was (ME-415's measure).
+    double m_clusterCpuMs = 0.0;
+    uint32_t m_clusterBuildCount = 0;
 
     // Render texture cameras skip the frames nothing drawn lately showed their image in (ME-406:
     // CameraCore checks Texture::FramesSinceSampled). --no-skip-unseen-render-textures starts with
     // it off, rendering every render texture on its interval as before.
     bool SkipUnseenRenderTextures = true;
+    // ME-422: on top of that, a render texture whose screens were all hidden behind other geometry
+    // counts as unseen: every colour draw outside render texture cameras that binds one is wrapped
+    // in a GPU occlusion query (Moonlight::RenderTextureOcclusion). Needs a backend whose query
+    // results can be trusted without a stall (IsRenderTextureOcclusionSupported: Direct3D 11/12
+    // and OpenGL). bgfx's Vulkan backend waits for the whole GPU queue each frame a query was
+    // issued and then allocates the rest of that frame's descriptor sets from a pool it never
+    // resets, until it crashes; its Metal backend can read a result before the GPU wrote it.
+    // Off by default (opt in with --render-texture-occlusion): it has not been run on D3D, it
+    // saved few renders where it was measured (OpenGL), and a revealed screen can keep its old
+    // picture for a few frames while the answers are on their way.
+    bool RenderTextureOcclusion = false;
+    bool IsRenderTextureOcclusionSupported() const;
+    // Whether this frame's draws get those queries (the switch, the backend and SkipUnseenRenderTextures).
+    bool IsRenderTextureOcclusionActive() const { return m_rtOcclusionActive; }
 
     // Local lights whose brightest colour channel (linear colour x intensity x the light's
     // VolumetricMultiplier) is below this stay out of volumetric fog, as if their multiplier were 0
@@ -291,6 +336,8 @@ public:
         bool DepthOfField = true;
         bool VolumetricFog = true;
         int MaxVolumetricSteps = 0;          // raymarch samples per pixel (0 = no cap)
+        int MaxVolumetricLightSamples = 0;   // samples per local light along a fog ray (0 = no cap; 0 samples stays 0)
+        int MaxFroxelRows = 0;               // froxel fog grid rows (0 = no cap)
         bool TemporalAA = true;
         bool Instancing = true;              // off: every instanced mesh is its own draw call
         bool DepthPrepass = true;            // off: opaque meshes draw once, testing and writing depth themselves
@@ -437,6 +484,10 @@ private:
     Moonlight::ShaderCommand m_standardProgram;
     Moonlight::ShaderCommand m_standardSkinnedProgram;
     Moonlight::ShaderCommand m_depthPrepassPrograms[2][2];
+    // Froxel fog for transparents (ME-395): Standard.frag's variant that reads the froxel volume in
+    // the roughness map's stage, with the Standard and StandardSkinned vertex shaders. Loaded in the
+    // background; a draw takes it only once loaded.
+    Moonlight::ShaderCommand m_standardFroxelPrograms[2];
     // Inverted-hull outlines (Outline component).
     Moonlight::ShaderCommand m_outlineHullProgram;
     Moonlight::ShaderCommand m_outlineHullSkinnedProgram;
@@ -514,6 +565,23 @@ private:
     // Set while BindMeshDrawState binds an indirect draw: its prepass submit is indirect too.
     bgfx::IndirectBufferHandle m_bindIndirect = BGFX_INVALID_HANDLE;
     uint32_t m_bindIndirectIndex = 0;
+    // ME-422: render texture occlusion queries. BindMeshDrawState leaves the query for the colour
+    // draw it bound in m_drawQuery, which SubmitMeshDraw submits with and clears.
+    struct RenderTextureQuery
+    {
+        bgfx::OcclusionQueryHandle Handle = BGFX_INVALID_HANDLE;
+        uint32_t Ticket = 0;
+        uint32_t Frame = 0;
+    };
+    void BeginRenderTextureOcclusion();
+    void ReleaseRenderTextureQueries();
+    void SubmitMeshDraw( bgfx::ViewId InView, bgfx::ProgramHandle InProgram );
+    std::vector<RenderTextureQuery> m_rtQueries;
+    bgfx::OcclusionQueryHandle m_drawQuery = BGFX_INVALID_HANDLE;
+    bool m_rtOcclusionActive = false;
+    // Queries opened so far (a camera that opened any records its pose: RenderCameraView).
+    uint32_t m_rtQueriesOpened = 0;
+    bool m_rtOcclusionLogged = false;
     bool m_shadowsSupported = false;
     int m_directionalLightCount = 0;
     bool m_hasSunShadow = false;
@@ -555,6 +623,7 @@ private:
     std::vector<std::pair<float, uint32_t>> m_particleOrder;
     std::vector<Moonlight::ParticleInstance> m_particleSorted;
     Moonlight::ShaderCommand m_particleProgram;
+    Moonlight::ShaderCommand m_particleFroxelProgram;   // Particle.frag reading the froxel volume (ME-395)
     bgfx::VertexBufferHandle m_particleQuadVB = BGFX_INVALID_HANDLE;
     bgfx::IndexBufferHandle m_particleQuadIB = BGFX_INVALID_HANDLE;
     bgfx::TextureHandle m_particleTexture = BGFX_INVALID_HANDLE;
@@ -587,6 +656,16 @@ private:
     std::vector<float> m_lightData;
     bgfx::TextureHandle m_lightDataTexture = BGFX_INVALID_HANDLE;
     UniquePtr<Moonlight::ClusterBuilder> m_clusterBuilder;
+    UniquePtr<Moonlight::GpuClusterBuilder> m_gpuClusters;
+    UniquePtr<Moonlight::GpuClusterVerifier> m_clusterVerifier;
+    uint32_t m_clusterVerifyCount = 0;
+    // Cameras whose clusters were built this frame and last, so checks take turns between them.
+    uint64_t m_clusterCameraFrame = UINT64_MAX;
+    uint32_t m_clusterCamerasThisFrame = 0;
+    uint32_t m_clusterCamerasLastFrame = 1;
+    bool m_lastClusterBuildGpu = false;
+    // Builds the camera's lists in compute; false when it can't (then the CPU builds them).
+    bool BuildLightClustersOnGpu( Moonlight::CameraData& camera );
     struct LightingUniforms
     {
         float ViewShading[4] = {};
@@ -623,7 +702,15 @@ private:
         float FogColor[4] = {};
         float FogVolume[4] = {};
         float FogForward[4] = {};
+        // ME-395: while the camera's froxel volume is valid for the forward draws (FogForward[2] is
+        // 1), its grid uniforms; BindLighting sets them, the draws bind the volume in their stage.
+        float FroxelGrid[4] = {};
+        float FroxelDepth[4] = {};
+        float FroxelParams[4] = {};
     } m_lighting;
+    // The camera's froxel volume, while forward draws read it (ME-395; invalid otherwise).
+    bgfx::TextureHandle m_froxelForwardVolume = BGFX_INVALID_HANDLE;
+    bool m_froxelForwardRequested = false;   // the variants were created (on the first frame that needed them)
     UniquePtr<Moonlight::EnvironmentLighting> m_environment;
     uint64_t m_frameIndex = 0;
     bgfx::UniformHandle u_lightParams = BGFX_INVALID_HANDLE;
@@ -666,6 +753,10 @@ private:
     bgfx::UniformHandle u_fogColor = BGFX_INVALID_HANDLE;
     bgfx::UniformHandle u_fogVolume = BGFX_INVALID_HANDLE;
     bgfx::UniformHandle u_fogForward = BGFX_INVALID_HANDLE;
+    bgfx::UniformHandle u_froxelGrid = BGFX_INVALID_HANDLE;
+    bgfx::UniformHandle u_froxelDepth = BGFX_INVALID_HANDLE;
+    bgfx::UniformHandle u_froxelParams = BGFX_INVALID_HANDLE;
+    bgfx::UniformHandle s_froxelFog = BGFX_INVALID_HANDLE;
 
     struct InstanceBatch
     {
@@ -771,6 +862,9 @@ private:
     double m_frameCpuMilliseconds = -1.0;
     // When the last bgfx::frame() returned.
     int64_t m_frameReturnTicks = 0;
+    // Render() entry and the main thread's time from there to the hand-off (RenderSubmitMilliseconds).
+    int64_t m_renderStartTicks = 0;
+    double m_renderSubmitMilliseconds = 0.0;
 
 #if USING( ME_ENABLE_RENDERDOC )
     RenderDocManager* RenderDoc = nullptr;

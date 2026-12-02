@@ -24,8 +24,11 @@ void main()
 	vec3 dir = normalize(u_skyBasisRight.xyz * ndc.x + u_skyBasisUp.xyz * ndc.y + u_skyBasisForward.xyz);
 	float tGround = skyRaySphere(vec3(0.0, skyCameraRadius(), 0.0), dir, SKY_BOTTOM_RADIUS);
 	float reach = tGround > 0.0 ? tGround / VEIL_GROUND_REACH : 100.0;
+	// And toward the level, and above it: what stands up there far off (the sheet's walls catch a
+	// set's hills) is under the cloud too, and has no business over the cloud sea's horizon.
+	float level = smoothstep(-0.2, -0.05, dir.y);
 	// Only once the camera is up at the layer: below it the set's ground is the ground.
-	float sky = (1.0 - exp(-reach * reach)) * saturate((u_skyCamera.y - u_cloudLayer.x) / 0.2);
+	float sky = max(1.0 - exp(-reach * reach), level) * saturate((u_skyCamera.y - u_cloudLayer.x) / 0.2);
 	vec3 skyGround = skyViewLuminance(dir) + skyNightGlow(dir);
 	gl_FragColor = vec4(clouds.rgb + skyGround * (sky * clouds.a), clouds.a * (1.0 - sky));
 }

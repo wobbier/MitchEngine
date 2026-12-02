@@ -55,6 +55,8 @@ struct HardwareProfile
         bool DepthOfField = true;
         bool VolumetricFog = true;
         int MaxVolumetricSteps = 0;     // raymarch samples per pixel the target affords (0 = no cap)
+        int MaxVolumetricLightSamples = 0;  // samples per local light along a fog ray (VolumetricLightSamples; 0 = no cap)
+        int MaxFroxelRows = 0;          // froxel fog grid rows, so its XY resolution (0 = no cap)
         bool TemporalAA = true;
         bool EnvironmentLighting = true;
         bool Instancing = true;

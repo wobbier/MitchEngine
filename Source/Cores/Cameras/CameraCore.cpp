@@ -8,6 +8,7 @@
 #include "Math/Frustrum.h"
 #include "Camera/CameraData.h"
 #include "Renderer.h"
+#include "Graphics/RenderTextureOcclusion.h"
 #include "Mathf.h"
 #include "Components/Graphics/PostProcess.h"
 #include "Graphics/Texture.h"
@@ -123,6 +124,33 @@ void CameraCore::LateUpdate( const UpdateContext& inUpdateContext )
     }
     const bool skipUnseen = renderer->SkipUnseenRenderTextures;
     const uint32_t unseenWindow = UnseenFrameWindow( longestInterval );
+    // ME-422: where the main camera renders from this frame, so a cut voids the occlusion
+    // verdicts measured from the old shot before the render texture cameras are decided.
+    {
+        Moonlight::RenderTextureOcclusion::Viewer upcoming;
+        bool hasUpcoming = false;
+        for( auto& InEntity : Cameras )
+        {
+            Camera& camera = InEntity.GetComponent<Camera>();
+            if( camera.IsMain() && !camera.RendersToTexture() )
+            {
+                Transform& transform = InEntity.GetComponent<Transform>();
+                const Vector3 position = transform.GetWorldPosition();
+                const Vector3 front = transform.Front();
+                upcoming.Position[0] = position.x;
+                upcoming.Position[1] = position.y;
+                upcoming.Position[2] = position.z;
+                upcoming.Front[0] = front.x;
+                upcoming.Front[1] = front.y;
+                upcoming.Front[2] = front.z;
+                upcoming.Orthographic = camera.Projection == Moonlight::ProjectionType::Orthographic;
+                upcoming.Scale = upcoming.Orthographic ? camera.OrthographicSize : camera.GetFOV();
+                hasUpcoming = true;
+                break;
+            }
+        }
+        Moonlight::RenderTextureOcclusion::Get().SetUpcomingViewer( hasUpcoming ? &upcoming : nullptr );
+    }
 
     for( auto& InEntity : Cameras )
     {

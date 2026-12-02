@@ -1929,8 +1929,11 @@ bool EditorAutomation::Execute( EditorApp& InApp, const std::string& InLine )
                     return true;
                 }
             }
+            // One undo step, as `set` and an inspector edit record.
+            const json before = EditorOps::CaptureComponent( *active.Get(), "ScriptComponent" );
             fields[json::json_pointer( pointerText )] = value;
             ScriptEngine::SetFieldsJson( handle, fields.dump() );
+            EditorOps::RecordComponentEdit( *active.Get(), "ScriptComponent", before, EditorOps::CaptureComponent( *active.Get(), "ScriptComponent" ), "Edit ScriptComponent" );
         }
 #else
         Fail( command + ": this build has no scripting" );

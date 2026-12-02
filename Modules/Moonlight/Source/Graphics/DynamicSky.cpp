@@ -70,13 +70,21 @@ namespace Moonlight
         constexpr float kCloudExtinction = 45.f;   // per km at full density
         constexpr float kCloudEvolution = 0.0015f; // km of shape drift per second
         constexpr float kCloudAmbient = 1.f;
-        constexpr float kCloudSteps = 48.f;
+        constexpr float kCloudSteps = 128.f;       // iterations at most (Clouds.sh CLOUD_FULL_STEPS: fewer march coarser)
         constexpr float kCloudLightSteps = 6.f;
-        constexpr float kCloudCaptureSteps = 24.f;
+        constexpr float kCloudCaptureSteps = 40.f;
         constexpr float kCloudCaptureLightSteps = 4.f;
         constexpr float kCloudMaxDistance = 80.f;  // km marched at most
         constexpr float kCloudFadeDistance = 50.f; // km over which far clouds dissolve into the haze
         constexpr float kCloudHistoryWeight = 0.1f;
+        // The history is dropped when the sky jumps (another hour, other weather, the viewer
+        // somewhere else), not while it turns: a sky that turns steadily changes many times a
+        // second, and each drop showed a frame of raw samples. A jump is a light more than this
+        // far round (cosine), a 0..1 setting or a height (km) further than this from last frame's.
+        constexpr float kCloudJumpLight = 0.9994f; // 2 degrees
+        constexpr float kCloudJumpSetting = 0.05f;
+        constexpr float kCloudJumpHeight = 0.05f;
+        constexpr float kCloudJumpTravel = 1.f;    // km over the ground
 
         constexpr uint64_t kClamp = BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP;
 
@@ -1091,8 +1099,19 @@ namespace Moonlight
             return;
         }
         FrameBuffer& targets = *InCamera.Buffer;
-        if( targets.CloudSkyKey != m_environmentKey ) targets.CloudValid = false;
-        targets.CloudSkyKey = m_environmentKey;
+        // The sky this frame's clouds are marched under: lights, then 0..1 settings, heights, place.
+        const float sky[FrameBuffer::kCloudSkyValues] = { m_bodies.Sun.x, m_bodies.Sun.y, m_bodies.Sun.z, m_bodies.Moon.x, m_bodies.Moon.y, m_bodies.Moon.z,
+            m_settings.CloudCoverage, m_settings.CloudDensity, m_settings.Convection, m_settings.CloudClearing, m_directionalLights.SunVisibility,
+            m_settings.CloudAltitude * 0.001f, m_settings.CloudThickness * 0.001f, m_settings.CloudClearingRadius * 0.001f, m_cameraKm.y,
+            m_cameraKm.x, m_cameraKm.z };
+        const float* was = targets.CloudSky;
+        bool jumped = sky[0] * was[0] + sky[1] * was[1] + sky[2] * was[2] < kCloudJumpLight || sky[3] * was[3] + sky[4] * was[4] + sky[5] * was[5] < kCloudJumpLight;
+        for( int i = 6; i < FrameBuffer::kCloudSkyValues; ++i )
+        {
+            jumped = jumped || std::abs( sky[i] - was[i] ) > ( i < 11 ? kCloudJumpSetting : i < 15 ? kCloudJumpHeight : kCloudJumpTravel );
+        }
+        std::copy( sky, sky + FrameBuffer::kCloudSkyValues, targets.CloudSky );
+        if( jumped ) targets.CloudValid = false;
         if( !CloudsEnabled() )
         {
             targets.CloudValid = false;
@@ -1218,23 +1237,49 @@ namespace Moonlight
         // A level sheet at the height, out past the far plane round the camera: wherever the scene
         // lies beyond it (under it, seen from above) the sky's clouds go over the scene, blended
         // scene * a + rgb as the sky blends them over itself, and far off the scene gives way to the
-        // sky's own ground (CloudVeil.frag). Nothing nearer is touched, and the sky drawn next
-        // replaces what the sheet put on the background. Draw has set the sky's uniforms.
-        if( !m_veilProgram.IsLoaded() || bgfx::getAvailTransientVertexBuffer( 6, PosTexCoordVertex::ms_layout ) < 6 )
+        // sky's own ground (CloudVeil.frag). With SceneUnderCloudsBeyond the sheet ends that far
+        // from the camera in walls, down from it and up: what stands beyond them is veiled at any
+        // height (hills on the set's horizon, taller than the sheet is deep). A ray from the camera
+        // leaves the sheet and its walls once, so no pixel is veiled twice. Nothing nearer is
+        // touched, and the sky drawn next replaces what they put on the background. Draw has set
+        // the sky's uniforms.
+        const bool walled = m_settings.SceneUnderCloudsBeyond > 0.f && m_settings.SceneUnderCloudsBeyond < InCamera.Far;
+        const uint32_t count = walled ? 30 : 6;
+        if( !m_veilProgram.IsLoaded() || bgfx::getAvailTransientVertexBuffer( count, PosTexCoordVertex::ms_layout ) < count )
         {
             return;
         }
         bgfx::TransientVertexBuffer vertices;
-        bgfx::allocTransientVertexBuffer( &vertices, 6, PosTexCoordVertex::ms_layout );
+        bgfx::allocTransientVertexBuffer( &vertices, count, PosTexCoordVertex::ms_layout );
         PosTexCoordVertex* vertex = reinterpret_cast<PosTexCoordVertex*>( vertices.data );
-        const float reach = std::max( InCamera.Far, 1.f ) * 1.5f;
+        const float far = std::max( InCamera.Far, 1.f );
+        const float reach = walled ? m_settings.SceneUnderCloudsBeyond : far * 1.5f;
         const float y = m_settings.SceneUnderCloudsBelow;
         const float corners[4][2] = { { -reach, -reach }, { reach, -reach }, { reach, reach }, { -reach, reach } };
         const int order[6] = { 0, 1, 2, 0, 2, 3 };
+        auto put = [&]( float InX, float InY, float InZ ) {
+            vertex->vec = Vector3( InCamera.Position.x + InX, InY, InCamera.Position.z + InZ );
+            vertex->coords = Vector2( 0.f, 0.f );
+            ++vertex;
+        };
         for( int i = 0; i < 6; ++i )
         {
-            vertex[i].vec = Vector3( InCamera.Position.x + corners[order[i]][0], y, InCamera.Position.z + corners[order[i]][1] );
-            vertex[i].coords = Vector2( 0.f, 0.f );
+            put( corners[order[i]][0], y, corners[order[i]][1] );
+        }
+        if( walled )
+        {
+            const float low = InCamera.Position.y - far * 1.5f;
+            const float high = InCamera.Position.y + far * 1.5f;
+            for( int side = 0; side < 4; ++side )
+            {
+                const float* a = corners[side];
+                const float* b = corners[( side + 1 ) % 4];
+                const float quad[4][3] = { { a[0], low, a[1] }, { b[0], low, b[1] }, { b[0], high, b[1] }, { a[0], high, a[1] } };
+                for( int i = 0; i < 6; ++i )
+                {
+                    put( quad[order[i]][0], quad[order[i]][1], quad[order[i]][2] );
+                }
+            }
         }
         bgfx::setVertexBuffer( 0, &vertices );
         bgfx::setTexture( 0, s_skyTransmittance, m_transmittanceLut );

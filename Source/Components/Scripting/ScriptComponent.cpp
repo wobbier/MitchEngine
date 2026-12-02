@@ -27,6 +27,7 @@ void ScriptComponent::Init()
 {
 #if USING( ME_SCRIPTING )
     // Created now so the inspector shows live fields; ScriptCore starts it with the world.
+    m_initialised = true;
     EnsureCreated();
 #endif
 }
@@ -153,12 +154,27 @@ void ScriptComponent::OnSerialize( json& outJson )
 
 void ScriptComponent::OnDeserialize( const json& inJson )
 {
+#if USING( ME_SCRIPTING )
+    const std::string previousName = ScriptName;
+#endif
     ScriptName = inJson["ScriptName"];
 
 #if USING( ME_SCRIPTING )
-    if( inJson.contains( "ScriptFields" ) )
+    // The state is the whole component: no fields means none were saved.
+    m_savedFields = inJson.contains( "ScriptFields" ) ? inJson["ScriptFields"].get<std::string>() : std::string();
+
+    // A set-up component takes the state at once (ME-361: undo / redo, paste, prefab revert):
+    // another script, or a state without fields, gets a new instance; the same script gets the
+    // fields written into its live one. Otherwise the next Serialize would read the old values back.
+    const bool alive = m_dotnetHandle >= 0 && ScriptEngine::IsHandleAlive( m_dotnetHandle );
+    if( m_initialised && ( ScriptName != previousName || ( alive && m_savedFields.empty() ) ) )
     {
-        m_savedFields = inJson["ScriptFields"].get<std::string>();
+        DestroyInstance();
+        EnsureCreated();
+    }
+    else if( alive && !m_savedFields.empty() )
+    {
+        ScriptEngine::SetFieldsJson( m_dotnetHandle, m_savedFields );
     }
 #endif
 }

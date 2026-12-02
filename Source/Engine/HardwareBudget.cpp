@@ -161,6 +161,8 @@ void HardwareProfile::Deserialize( const json& InJson )
         readBool( *caps, "DepthOfField", Caps.DepthOfField );
         readBool( *caps, "VolumetricFog", Caps.VolumetricFog );
         readInt( *caps, "MaxVolumetricSteps", Caps.MaxVolumetricSteps );
+        readInt( *caps, "MaxVolumetricLightSamples", Caps.MaxVolumetricLightSamples );
+        readInt( *caps, "MaxFroxelRows", Caps.MaxFroxelRows );
         readBool( *caps, "TemporalAA", Caps.TemporalAA );
         readBool( *caps, "EnvironmentLighting", Caps.EnvironmentLighting );
         readBool( *caps, "Instancing", Caps.Instancing );
@@ -188,6 +190,8 @@ HardwareProfile::FeatureCaps HardwareProfile::Combine( const FeatureCaps& InA, c
     caps.DepthOfField = InA.DepthOfField && InB.DepthOfField;
     caps.VolumetricFog = InA.VolumetricFog && InB.VolumetricFog;
     caps.MaxVolumetricSteps = stricter( InA.MaxVolumetricSteps, InB.MaxVolumetricSteps );
+    caps.MaxVolumetricLightSamples = stricter( InA.MaxVolumetricLightSamples, InB.MaxVolumetricLightSamples );
+    caps.MaxFroxelRows = stricter( InA.MaxFroxelRows, InB.MaxFroxelRows );
     caps.TemporalAA = InA.TemporalAA && InB.TemporalAA;
     caps.EnvironmentLighting = InA.EnvironmentLighting && InB.EnvironmentLighting;
     caps.Instancing = InA.Instancing && InB.Instancing;
@@ -467,6 +471,8 @@ void HardwareBudget::ApplyCaps()
         out.DepthOfField = caps.DepthOfField;
         out.VolumetricFog = caps.VolumetricFog;
         out.MaxVolumetricSteps = std::max( caps.MaxVolumetricSteps, 0 );
+        out.MaxVolumetricLightSamples = std::max( caps.MaxVolumetricLightSamples, 0 );
+        out.MaxFroxelRows = std::max( caps.MaxFroxelRows, 0 );
         out.TemporalAA = caps.TemporalAA;
         out.Instancing = caps.Instancing;
         out.DepthPrepass = caps.DepthPrepass;

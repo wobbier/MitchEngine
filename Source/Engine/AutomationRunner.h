@@ -1,6 +1,7 @@
 #pragma once
 #include <string>
 #include <vector>
+#include <unordered_map>
 #include <cstdint>
 #include <chrono>
 #include "Profiling/FrameStats.h"
@@ -72,6 +73,14 @@ private:
     // Renderer totals over the measured frames, for the perf report's "Renderer" block.
     double m_waitRenderTotal = 0.0;
     double m_renderThreadTotal = 0.0;
+    double m_renderSubmitTotal = 0.0;
+    struct ViewTotal
+    {
+        double CpuMilliseconds = 0.0;
+        double GpuMilliseconds = 0.0;
+        uint64_t Frames = 0;
+    };
+    std::unordered_map<std::string, ViewTotal> m_viewTotals;
     double m_gpuTotal = 0.0;
     double m_backendBlockedTotal = 0.0;
     double m_pacingDelayTotal = 0.0;

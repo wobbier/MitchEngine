@@ -1,0 +1,405 @@
+{
+    "Version": 2,
+    "Cores": [],
+    "Entities": [
+        {
+            "GUID": "f0c0000000000001",
+            "Name": "Camera",
+            "DestroyOnLoad": true,
+            "Components": [
+                {
+                    "Type": "Transform",
+                    "Position": [
+                        0.0,
+                        3.0,
+                        -13.0
+                    ],
+                    "Rotation": [
+                        8.0,
+                        0.0,
+                        0.0
+                    ],
+                    "Scale": [
+                        1,
+                        1,
+                        1
+                    ]
+                },
+                {
+                    "Type": "Camera",
+                    "ClearType": "Color",
+                    "ClearColor": [
+                        0,
+                        0,
+                        0
+                    ],
+                    "IsCurrent": true,
+                    "Near": 0.1,
+                    "Far": 100.0,
+                    "FieldOfView": 55.0
+                },
+                {
+                    "Type": "PostProcess",
+                    "AutoExposure": false,
+                    "Bloom": false,
+                    "AmbientOcclusion": false,
+                    "TemporalAA": false,
+                    "FXAA": false,
+                    "VignetteIntensity": 0.0,
+                    "Fog": true,
+                    "FogColor": [
+                        0.01,
+                        0.01,
+                        0.012
+                    ],
+                    "FogDensity": 0.06,
+                    "FogHeight": 0.0,
+                    "FogHeightFalloff": 0.0,
+                    "FogStartDistance": 0.0,
+                    "FogMaxOpacity": 1.0,
+                    "FogSunIntensity": 1.0,
+                    "ExposureCompensation": 3.0,
+                    "VolumetricFog": true,
+                    "VolumetricDistance": 40.0,
+                    "VolumetricSteps": 64,
+                    "VolumetricTemporal": true,
+                    "FogLocalAnisotropy": 0.0,
+                    "FroxelFog": false,
+                    "VolumetricLightSamples": 8
+                }
+            ]
+        },
+        {
+            "GUID": "f0c0000000000002",
+            "Name": "Floor",
+            "DestroyOnLoad": true,
+            "Components": [
+                {
+                    "Type": "Transform",
+                    "Position": [
+                        0.0,
+                        -0.05,
+                        4.0
+                    ],
+                    "Rotation": [
+                        0,
+                        0,
+                        0
+                    ],
+                    "Scale": [
+                        30.0,
+                        0.1,
+                        30.0
+                    ]
+                },
+                {
+                    "Type": "Mesh",
+                    "MeshType": "Model",
+                    "Material": {
+                        "Type": "DiffuseMaterial",
+                        "DiffuseColor": [
+                            0.35,
+                            0.35,
+                            0.35
+                        ],
+                        "Tiling": [
+                            1.0,
+                            1.0
+                        ],
+                        "Textures": {
+                            "Diffuse": {
+                                "Path": "Engine/Assets/Textures/DefaultAlpha.png",
+                                "RenderMode": "Opaque"
+                            }
+                        }
+                    }
+                },
+                {
+                    "Type": "Model",
+                    "ModelPath": "Engine/Assets/cube.obj"
+                }
+            ]
+        },
+        {
+            "GUID": "f0c0000000000003",
+            "Name": "Back wall",
+            "DestroyOnLoad": true,
+            "Components": [
+                {
+                    "Type": "Transform",
+                    "Position": [
+                        0.0,
+                        5.0,
+                        14.0
+                    ],
+                    "Rotation": [
+                        0,
+                        0,
+                        0
+                    ],
+                    "Scale": [
+                        30.0,
+                        10.0,
+                        0.2
+                    ]
+                },
+                {
+                    "Type": "Mesh",
+                    "MeshType": "Model",
+                    "Material": {
+                        "Type": "DiffuseMaterial",
+                        "DiffuseColor": [
+                            0.35,
+                            0.35,
+                            0.35
+                        ],
+                        "Tiling": [
+                            1.0,
+                            1.0
+                        ],
+                        "Textures": {
+                            "Diffuse": {
+                                "Path": "Engine/Assets/Textures/DefaultAlpha.png",
+                                "RenderMode": "Opaque"
+                            }
+                        }
+                    }
+                },
+                {
+                    "Type": "Model",
+                    "ModelPath": "Engine/Assets/cube.obj"
+                }
+            ]
+        },
+        {
+            "GUID": "f0c0000000000004",
+            "Name": "Spot",
+            "DestroyOnLoad": true,
+            "Components": [
+                {
+                    "Type": "Transform",
+                    "Position": [
+                        -7.0,
+                        7.0,
+                        3.0
+                    ],
+                    "Rotation": [
+                        90.0,
+                        0.0,
+                        0.0
+                    ],
+                    "Scale": [
+                        1,
+                        1,
+                        1
+                    ]
+                },
+                {
+                    "Type": "Light",
+                    "Intensity": 30.0,
+                    "Range": 10.0,
+                    "LightType": "Spot",
+                    "Color": [
+                        1.0,
+                        0.85,
+                        0.6
+                    ],
+                    "InnerConeAngle": 12.0,
+                    "OuterConeAngle": 18.0
+                }
+            ]
+        },
+        {
+            "GUID": "f0c0000000000005",
+            "Name": "Point",
+            "DestroyOnLoad": true,
+            "Components": [
+                {
+                    "Type": "Transform",
+                    "Position": [
+                        -3.5,
+                        1.5,
+                        -2.0
+                    ],
+                    "Rotation": [
+                        0.0,
+                        0.0,
+                        0.0
+                    ],
+                    "Scale": [
+                        1,
+                        1,
+                        1
+                    ]
+                },
+                {
+                    "Type": "Light",
+                    "Intensity": 3.0,
+                    "Range": 4.0,
+                    "LightType": "Point",
+                    "Color": [
+                        0.6,
+                        1.0,
+                        0.6
+                    ]
+                }
+            ]
+        },
+        {
+            "GUID": "f0c0000000000006",
+            "Name": "Bar",
+            "DestroyOnLoad": true,
+            "Components": [
+                {
+                    "Type": "Transform",
+                    "Position": [
+                        0.0,
+                        5.5,
+                        4.0
+                    ],
+                    "Rotation": [
+                        0.0,
+                        0.0,
+                        0.0
+                    ],
+                    "Scale": [
+                        1,
+                        1,
+                        1
+                    ]
+                },
+                {
+                    "Type": "Light",
+                    "Intensity": 12.0,
+                    "Range": 4.0,
+                    "LightType": "Bar",
+                    "Color": [
+                        0.6,
+                        0.8,
+                        1.0
+                    ],
+                    "Length": 6.0,
+                    "Radius": 0.04
+                }
+            ]
+        },
+        {
+            "GUID": "f0c0000000000007",
+            "Name": "Box",
+            "DestroyOnLoad": true,
+            "Components": [
+                {
+                    "Type": "Transform",
+                    "Position": [
+                        6.0,
+                        1.0,
+                        1.0
+                    ],
+                    "Rotation": [
+                        0.0,
+                        30.0,
+                        0.0
+                    ],
+                    "Scale": [
+                        1,
+                        1,
+                        1
+                    ]
+                },
+                {
+                    "Type": "Light",
+                    "Intensity": 8.0,
+                    "Range": 3.5,
+                    "LightType": "Box",
+                    "Color": [
+                        1.0,
+                        0.5,
+                        0.3
+                    ],
+                    "Size": [
+                        1.5,
+                        0.6,
+                        0.6
+                    ]
+                }
+            ]
+        },
+        {
+            "GUID": "f0c0000000000008",
+            "Name": "Rect",
+            "DestroyOnLoad": true,
+            "Components": [
+                {
+                    "Type": "Transform",
+                    "Position": [
+                        4.5,
+                        7.0,
+                        7.0
+                    ],
+                    "Rotation": [
+                        110.0,
+                        0.0,
+                        0.0
+                    ],
+                    "Scale": [
+                        1,
+                        1,
+                        1
+                    ]
+                },
+                {
+                    "Type": "Light",
+                    "Intensity": 30.0,
+                    "Range": 9.0,
+                    "LightType": "Rectangle",
+                    "Color": [
+                        1.0,
+                        0.4,
+                        0.8
+                    ],
+                    "RectangleWidth": 3.0,
+                    "RectangleHeight": 1.2,
+                    "InnerConeAngle": 30.0,
+                    "OuterConeAngle": 45.0
+                }
+            ]
+        },
+        {
+            "GUID": "f0c0000000000009",
+            "Name": "No sun",
+            "DestroyOnLoad": true,
+            "Components": [
+                {
+                    "Type": "Transform",
+                    "Position": [
+                        0,
+                        10,
+                        0
+                    ],
+                    "Rotation": [
+                        50.0,
+                        0.0,
+                        0.0
+                    ],
+                    "Scale": [
+                        1,
+                        1,
+                        1
+                    ]
+                },
+                {
+                    "Type": "Light",
+                    "Intensity": 0.0,
+                    "Range": 6.0,
+                    "LightType": "Directional",
+                    "DirectionalSource": "Manual",
+                    "Color": [
+                        0.0,
+                        0.0,
+                        0.0
+                    ]
+                }
+            ]
+        }
+    ]
+}

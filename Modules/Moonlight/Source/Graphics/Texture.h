@@ -168,7 +168,29 @@ namespace Moonlight
         static uint32_t FramesSinceSampled( bgfx::TextureHandle InHandle );
         // Whether something on screen showed InHandle within the last InWindow frames: directly, or
         // through a render texture camera's image that is itself shown (cycles count for nothing).
+        // ME-422: a direct use counts only when something that drew it was not proven hidden by an
+        // occlusion query (RenderTextureOcclusion): a draw covered by a query whose answer was "no
+        // samples" doesn't show the texture; a use outside any covered draw always does.
         static bool IsShown( bgfx::TextureHandle InHandle, uint32_t InWindow );
+
+        // ME-422: which handles are render textures (their targets set it), so a draw's binders can
+        // report the render textures it shows.
+        static void MarkRenderTextureHandle( bgfx::TextureHandle InHandle, bool InIsRenderTexture );
+        static bool IsRenderTextureHandle( bgfx::TextureHandle InHandle );
+        // The render textures one draw binds. While a CoveredDraw is open on this thread, marks of
+        // render textures outside render texture cameras are collected into it instead of counting
+        // as uses on their own: the renderer wraps the draw in an occlusion query for them, or calls
+        // MarkUncovered when it can't. Marks that don't fit (more than kMaxCoveredTextures) count
+        // as uncovered at once.
+        static constexpr uint32_t kMaxCoveredTextures = 4;
+        struct CoveredDraw
+        {
+            uint16_t Handles[kMaxCoveredTextures] = {};
+            uint32_t Count = 0;
+        };
+        static void BeginCoveredDraw( CoveredDraw& InOutDraw );
+        static void EndCoveredDraw();
+        static void MarkUncovered( const CoveredDraw& InDraw );
 
         // A texture from an image built in memory, uploaded now (main thread). Takes ownership of
         // InImage; InName only labels it (nothing is read from or cached under it).

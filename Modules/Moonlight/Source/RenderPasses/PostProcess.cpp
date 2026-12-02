@@ -90,7 +90,7 @@ namespace Moonlight
         m_fogResolveProgram = LoadPost( "FogResolve" );
         m_fogProgram = LoadPost( "Fog" );
         m_fogFroxelProgram = LoadPost( "FogFroxel" );
-        FroxelGridRows = std::clamp( CommandLine::GetInt( "--froxel-grid-rows", kFroxelGridRows ), 16, 256 );
+        FroxelGridRows = std::clamp( CommandLine::GetInt( "--froxel-grid-rows", kFroxelGridRows ), kFroxelMinRows, 256 );
         FroxelSlices = std::clamp( CommandLine::GetInt( "--froxel-slices", 0 ), 0, kFroxelMaxDepth );
         FroxelNearDepth = std::max( CommandLine::GetFloat( "--froxel-near", kFroxelNearDepth ), 0.05f );
         m_taaProgram = LoadPost( "TAA" );
@@ -329,6 +329,7 @@ namespace Moonlight
     void PostProcess::RenderFog( ViewAllocator& InViews, const CameraData& InCamera, FrameBuffer& InTargets, const std::function<void()>& InBindLighting, bool InFroxelFog )
     {
         const PostProcessSettings& settings = InCamera.Post;
+        LastFroxelVolume.Valid = false;
         if( !settings.Fog || settings.FogDensity <= 0.f || settings.FogMaxOpacity <= 0.f || !bgfx::isValid( InTargets.ParticleBuffer ) )
         {
             InTargets.FogHistoryValid = false;
@@ -362,10 +363,11 @@ namespace Moonlight
             {
                 // Square cells of a fixed angle (rows), as many columns as the aspect needs; the
                 // slices follow VolumetricSteps (which the hardware profile's MaxVolumetricSteps
-                // has already capped).
+                // has already capped). The rows come down to the profile's MaxFroxelRows.
                 const float aspect = static_cast<float>( std::max<uint32_t>( InTargets.Width, 1 ) ) / static_cast<float>( std::max<uint32_t>( InTargets.Height, 1 ) );
-                froxelSize[0] = static_cast<uint16_t>( std::clamp( static_cast<int>( std::lround( FroxelGridRows * aspect ) ), 16, kFroxelMaxColumns ) );
-                froxelSize[1] = static_cast<uint16_t>( FroxelGridRows );
+                const int rows = CapFroxelRows( FroxelGridRows, MaxFroxelRows );
+                froxelSize[0] = static_cast<uint16_t>( std::clamp( static_cast<int>( std::lround( rows * aspect ) ), 16, kFroxelMaxColumns ) );
+                froxelSize[1] = static_cast<uint16_t>( rows );
                 froxelSize[2] = static_cast<uint16_t>( std::clamp( FroxelSlices > 0 ? FroxelSlices : settings.VolumetricSteps, kFroxelMinDepth, kFroxelMaxDepth ) );
                 froxel = InTargets.EnsureFroxelTargets( froxelSize[0], froxelSize[1], froxelSize[2] );
             }
@@ -592,6 +594,12 @@ namespace Moonlight
             bgfx::setTexture( 0, s_froxelVolume, InTargets.FroxelIntegrated, linearClamp3D );
             bgfx::setTexture( 1, s_input1, InTargets.DepthTexture, pointClamp );
             SubmitFullscreen( applyView, m_fogFroxelProgram, BGFX_STATE_WRITE_RGB | BGFX_STATE_BLEND_FUNC( BGFX_STATE_BLEND_ONE, BGFX_STATE_BLEND_SRC_ALPHA ) );
+            // The forward-shaded draws after this one can read the same volume (ME-395).
+            LastFroxelVolume.Valid = true;
+            LastFroxelVolume.Volume = InTargets.FroxelIntegrated;
+            std::copy( froxelGrid, froxelGrid + 4, LastFroxelVolume.Grid );
+            std::copy( froxelDepth, froxelDepth + 4, LastFroxelVolume.Depth );
+            std::copy( froxelParams, froxelParams + 4, LastFroxelVolume.Params );
             return;
         }
         setFogState();

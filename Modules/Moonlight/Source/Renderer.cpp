@@ -17,6 +17,7 @@
 #include "Materials/ShaderGraphAsset.h"
 #include "Materials/PortalMaterial.h"
 #include <algorithm>
+#include <chrono>
 #include <cstring>
 #include "Resource/ResourceCache.h"
 #include <Graphics/SkyBox.h>
@@ -31,6 +32,7 @@
 #include "RenderPasses/PickingPass.h"
 #include "RenderPasses/PostProcess.h"
 #include "Lighting/ClusterBuilder.h"
+#include "Lighting/GpuClusterBuilder.h"
 #include "Lighting/ShadowCascades.h"
 #include "Lighting/EnvironmentLighting.h"
 #include "Particles/GpuParticles.h"
@@ -41,6 +43,7 @@
 #include "Profiling/FrameStats.h"
 #include <Debug/RenderDocManager.h>
 #include "Core/CommandLine.h"
+#include "Graphics/RenderTextureOcclusion.h"
 
 #if BX_PLATFORM_LINUX
 #define GLFW_EXPOSE_NATIVE_X11
@@ -81,6 +84,9 @@ namespace
     // bgfx's transient vertex buffer, which backs every instance-data allocation (bgfx's default is 6 MB). 64 MB holds
     // ~1M 64-byte particle instances a frame; it is allocated once per frame in flight, host visible.
     constexpr uint32_t kTransientInstanceBufferBytes = 64u << 20;
+
+    // The froxel fog volume as forward draws read it (ME-395): trilinear, clamped like the apply pass.
+    constexpr uint32_t kFroxelForwardSampler = BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP | BGFX_SAMPLER_W_CLAMP;
 }
 
 
@@ -299,6 +305,10 @@ void BGFXRenderer::Create( const RendererCreationSettings& settings )
 
         // Lighting resources (see PrepareFrameLighting / PrepareCameraLighting).
         m_clusterBuilder = MakeUnique<Moonlight::ClusterBuilder>();
+        if( IsComputeSupported() && Moonlight::GpuClusterBuilder::IsSupported() )
+        {
+            m_gpuClusters = MakeUnique<Moonlight::GpuClusterBuilder>();
+        }
         m_lightDataTexture = bgfx::createTexture2D( 2048, 1, false, 1, bgfx::TextureFormat::RGBA32F, BGFX_SAMPLER_POINT | BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP );
         bgfx::setName( m_lightDataTexture, "Light Data" );
         m_lightData.assign( 2048 * 4, 0.f );
@@ -352,8 +362,14 @@ void BGFXRenderer::Create( const RendererCreationSettings& settings )
         EnableDepthPrepass = !CommandLine::Has( "--no-depth-prepass" );
         CutoutDepthEqual = ( bgfx::getRendererType() == bgfx::RendererType::Vulkan || CommandLine::Has( "--cutout-depth-equal" ) ) && !CommandLine::Has( "--no-cutout-depth-equal" );
         EnableFroxelFog = CommandLine::Has( "--froxel-fog" );
+        EnableFroxelFogForward = !CommandLine::Has( "--no-froxel-fog-forward" );
         SkipUnseenRenderTextures = !CommandLine::Has( "--no-skip-unseen-render-textures" );
+        RenderTextureOcclusion = CommandLine::Has( "--render-texture-occlusion" );
         Moonlight::ClusterBuilder::TestClusterBoxes = !CommandLine::Has( "--cluster-block-bounds" );
+        Moonlight::ClusterBuilder::TestSpotCones = !CommandLine::Has( "--cluster-spot-spheres" );
+        LogClusterStats = CommandLine::Has( "--cluster-stats" );
+        EnableGpuLightClusters = !CommandLine::Has( "--no-gpu-light-clusters" );
+        VerifyGpuLightClusters = CommandLine::Has( "--verify-gpu-light-clusters" );
         if( CommandLine::Has( "--fog-light-threshold" ) )
         {
             FogLightThreshold = std::max( 0.f, CommandLine::GetFloat( "--fog-light-threshold", 0.f ) );
@@ -384,6 +400,11 @@ void BGFXRenderer::Create( const RendererCreationSettings& settings )
         u_fogColor = bgfx::createUniform( "u_fogColor", bgfx::UniformType::Vec4 );
         u_fogVolume = bgfx::createUniform( "u_fogVolume", bgfx::UniformType::Vec4 );
         u_fogForward = bgfx::createUniform( "u_fogForward", bgfx::UniformType::Vec4 );
+        // Froxel fog for forward draws (ME-395): the same uniforms PostProcess's froxel passes use.
+        u_froxelGrid = bgfx::createUniform( "u_froxelGrid", bgfx::UniformType::Vec4 );
+        u_froxelDepth = bgfx::createUniform( "u_froxelDepth", bgfx::UniformType::Vec4 );
+        u_froxelParams = bgfx::createUniform( "u_froxelParams", bgfx::UniformType::Vec4 );
+        s_froxelFog = bgfx::createUniform( "s_froxelFog", bgfx::UniformType::Sampler );
         m_environment = MakeUnique<Moonlight::EnvironmentLighting>();
         m_environment->Init();
         Moonlight::SetDefaultTexture( Moonlight::DefaultTexture::BlackCube, m_environment->GetFallbackCube() );
@@ -659,6 +680,8 @@ void BGFXRenderer::Destroy()
 #endif
     m_postProcess.reset();
     m_views.Destroy();
+    ReleaseRenderTextureQueries();
+    Moonlight::RenderTextureOcclusion::Get().Reset();
     // Commands can hold shader graph assets (and so programs) and GPU particle buffers: drop them
     // while bgfx is alive.
     m_particleBatches.clear();
@@ -690,10 +713,11 @@ void BGFXRenderer::Destroy()
         u_lightParams, u_viewShading, u_eraParams, u_dirLightDirection, u_dirLightColor, u_eclipseSun, u_eclipseMoon, u_eclipseParams, u_clusterParams, u_clusterGrid, u_ambientSky, u_ambientGround,
         s_lightData, s_clusterGrid, s_clusterIndices, s_texMetallicRoughness, s_texEmissive, s_texOcclusion, s_texMetallic, s_texRoughness,
         u_shadowMatrix, u_cascadeSplits, u_cascadeTexel, u_shadowParams, u_localShadowMatrix, u_spotShadowParams, u_pointShadowParams, u_shadowAlpha, u_portalClipPlane, u_drawParams, u_shadowUvOffset, s_shadowMap, s_spotShadowMap,
-        s_envSpecular, s_envIrradiance, s_brdfLut, u_envParams, u_fogParams, u_fogColor, u_fogVolume, u_fogForward,
+        s_envSpecular, s_envIrradiance, s_brdfLut, u_envParams, u_fogParams, u_fogColor, u_fogVolume, u_fogForward, u_froxelGrid, u_froxelDepth, u_froxelParams, s_froxelFog,
         u_particleParams, u_particleParams2, u_particleDepth, s_texParticle, s_sceneDepth, s_texSprite, s_texSpriteNormal, u_spriteParams, u_bones, u_outlineHull,
         s_decalAlbedo, s_decalNormal, u_decalColor, u_decalEmissive, u_decalSurface, u_decalDepth, u_decalTexSize, u_decalWorldToLocal, u_decalAxes };
     m_particleProgram = Moonlight::ShaderCommand();
+    m_particleFroxelProgram = Moonlight::ShaderCommand();
     m_spriteProgram = Moonlight::ShaderCommand();
     if( bgfx::isValid( m_spriteWhite ) )
     {
@@ -742,6 +766,11 @@ void BGFXRenderer::Destroy()
     m_overdrawSkinnedProgram = Moonlight::ShaderCommand();
     m_standardProgram = Moonlight::ShaderCommand();
     m_standardSkinnedProgram = Moonlight::ShaderCommand();
+    for( Moonlight::ShaderCommand& program : m_standardFroxelPrograms )
+    {
+        program = Moonlight::ShaderCommand();
+    }
+    m_froxelForwardRequested = false;
     for( auto& skinned : m_depthPrepassPrograms )
     {
         for( Moonlight::ShaderCommand& program : skinned )
@@ -755,6 +784,8 @@ void BGFXRenderer::Destroy()
     {
         bgfx::destroy( m_lightDataTexture );
     }
+    m_clusterVerifier.reset();
+    m_gpuClusters.reset();
     m_clusterBuilder.reset();
     for( const bgfx::UniformHandle& uniform : uniforms )
     {
@@ -814,6 +845,7 @@ void BGFXRenderer::Render( Moonlight::CameraData& EditorCamera, FrameRenderData&
 {
     inFrameData.m_currentFrame = m_currentFrame;
     OPTICK_EVENT( "Renderer::Render", Optick::Category::Rendering );
+    m_renderStartTicks = bx::getHPCounter();
 
     // Use debug font to print information about this example.
     bgfx::dbgTextClear();
@@ -892,6 +924,7 @@ void BGFXRenderer::Render( Moonlight::CameraData& EditorCamera, FrameRenderData&
     // Every binder stamps the textures it draws with this frame (render texture cameras skip
     // frames nothing showed their image in: CameraCore, ME-406).
     Moonlight::Texture::SetSampleFrame( static_cast<uint32_t>( m_frameIndex ) );
+    BeginRenderTextureOcclusion();
     DebugDraw::CollectFrame( m_debugLines );
     PrepareFrameLighting();
     RunFrameCompute();
@@ -1101,6 +1134,7 @@ void BGFXRenderer::GatherFrameStats()
         out.FrameReturnClockMilliseconds = double( m_frameReturnTicks ) * 1000.0 / hpFrequency;
         out.SubmitEndClockMilliseconds = double( stats->cpuTimeEnd ) * 1000.0 / hpFrequency;
     }
+    out.RenderSubmitMilliseconds = m_renderSubmitMilliseconds;
     out.DrawCalls = stats->numDraw;
     out.Triangles = stats->numPrims[bgfx::Topology::TriList] + stats->numPrims[bgfx::Topology::TriStrip];
     out.GpuMemoryUsed = stats->gpuMemoryUsed;
@@ -1226,6 +1260,33 @@ void BGFXRenderer::RenderCameraView( Moonlight::CameraData& camera, bool toBackb
         explicit DrawingTargetScope( bgfx::TextureHandle InHandle ) { Moonlight::Texture::SetDrawingTarget( InHandle ); }
         ~DrawingTargetScope() { Moonlight::Texture::SetDrawingTarget( BGFX_INVALID_HANDLE ); }
     } drawingTarget( renderTexture ? renderTexture->TexHandle : bgfx::TextureHandle( BGFX_INVALID_HANDLE ) );
+    // ME-422: a camera whose draws took render texture queries records where it looked from as it
+    // finishes (a cut voids their answers). Cameras that drew no screen (an overlay sliding along
+    // its own layer) don't count.
+    struct OcclusionViewerScope
+    {
+        BGFXRenderer& Renderer;
+        const Moonlight::CameraData& Camera;
+        uint32_t OpenedBefore;
+        bool Counts;
+        ~OcclusionViewerScope()
+        {
+            if( !Counts || Renderer.m_rtQueriesOpened == OpenedBefore )
+            {
+                return;
+            }
+            Moonlight::RenderTextureOcclusion::Viewer viewer;
+            viewer.Position[0] = Camera.Position.x;
+            viewer.Position[1] = Camera.Position.y;
+            viewer.Position[2] = Camera.Position.z;
+            viewer.Front[0] = Camera.Front.x;
+            viewer.Front[1] = Camera.Front.y;
+            viewer.Front[2] = Camera.Front.z;
+            viewer.Orthographic = Camera.Projection == Moonlight::ProjectionType::Orthographic;
+            viewer.Scale = viewer.Orthographic ? Camera.OrthographicSize : Camera.FOV;
+            Moonlight::RenderTextureOcclusion::Get().AddViewer( viewer );
+        }
+    } occlusionViewer{ *this, camera, m_rtQueriesOpened, renderTexture == nullptr };
     // Editor previews (other render groups) aren't part of the scene's statistics; render texture
     // feeds add to it without being the scene's view.
     m_counting = camera.RenderGroup != 0 ? &m_previewCounts : renderTexture ? &m_textureCounts : camera.IsEditorView ? &m_editorCounts : &m_gameCounts;
@@ -1315,6 +1376,7 @@ void BGFXRenderer::RenderCameraView( Moonlight::CameraData& camera, bool toBackb
     {
         camera.Post.VolumetricSteps = std::min( camera.Post.VolumetricSteps, FeatureCaps.MaxVolumetricSteps );
     }
+    camera.Post.VolumetricLightSamples = Moonlight::PostProcess::CapVolumetricLightSamples( camera.Post.VolumetricLightSamples, FeatureCaps.MaxVolumetricLightSamples );
     // A pixel-perfect image doesn't jitter.
     camera.Post.TemporalAA = camera.Post.TemporalAA && FeatureCaps.TemporalAA && !camera.PixelPerfect;
     // The camera's own pass switches (cheaper render texture feeds).
@@ -1919,15 +1981,39 @@ void BGFXRenderer::RenderCameraView( Moonlight::CameraData& camera, bool toBackb
     if( sceneEffects && options.Decals && world ) RenderDecals( camera );
     m_postProcess->RenderAmbientOcclusion( m_views, camera, *camera.Buffer );
     m_postProcess->RenderOutlineEdges( m_views, camera, *camera.Buffer );
+    m_postProcess->MaxFroxelRows = FeatureCaps.MaxFroxelRows;
     m_postProcess->RenderFog( m_views, camera, *camera.Buffer, [this]() { BindLighting(); }, IsComputeActive() && ( EnableFroxelFog || camera.Post.FroxelFog ) );
     // Everything drawn from here on (transparents, particles) is in front of the fogged scene.
     m_lighting.FogForward[0] = camera.Post.Fog && camera.Post.FogDensity > 0.f && camera.Post.FogMaxOpacity > 0.f ? 1.f : 0.f;
+    // ME-395: with froxel fog, the draws that have a variant for it read the same volume, so the
+    // shafts lie over them too. The variants load on the first frame that needs them.
+    const Moonlight::PostProcess::FroxelVolumeState& froxelVolume = m_postProcess->LastFroxelVolume;
+    const bool froxelForward = EnableFroxelFogForward && froxelVolume.Valid && m_lighting.FogForward[0] > 0.5f && bgfx::isValid( froxelVolume.Volume );
+    if( froxelForward && !m_froxelForwardRequested )
+    {
+        m_froxelForwardRequested = true;
+        m_standardFroxelPrograms[0] = Moonlight::ShaderCommand( "Assets/Shaders/Standard", "Assets/Shaders/StandardFroxel", Moonlight::ShaderLoad::Async );
+        m_standardFroxelPrograms[1] = Moonlight::ShaderCommand( "Assets/Shaders/StandardSkinned", "Assets/Shaders/StandardFroxel", Moonlight::ShaderLoad::Async );
+        m_particleFroxelProgram = Moonlight::ShaderCommand( "Assets/Shaders/Particle", "Assets/Shaders/ParticleFroxel", Moonlight::ShaderLoad::Async );
+    }
+    m_froxelForwardVolume = froxelForward ? froxelVolume.Volume : bgfx::TextureHandle( BGFX_INVALID_HANDLE );
+    m_lighting.FogForward[2] = froxelForward ? 1.f : 0.f;
+    if( froxelForward )
+    {
+        std::copy( froxelVolume.Grid, froxelVolume.Grid + 4, m_lighting.FroxelGrid );
+        std::copy( froxelVolume.Depth, froxelVolume.Depth + 4, m_lighting.FroxelDepth );
+        std::copy( froxelVolume.Params, froxelVolume.Params + 4, m_lighting.FroxelParams );
+    }
 
     bx::snprintf( viewName, sizeof( viewName ), "%s Transparent", label );
     bgfx::ViewId transparentView = m_views.Allocate( viewName );
+    const bgfx::TextureHandle froxelForwardVolume = m_froxelForwardVolume;
     if( transparentView == UINT16_MAX )
     {
         transparentView = id;
+        // The opaque view runs before this frame's froxel passes: its draws can't read the volume.
+        m_froxelForwardVolume = BGFX_INVALID_HANDLE;
+        m_lighting.FogForward[2] = 0.f;
     }
     else
     {
@@ -1974,6 +2060,10 @@ void BGFXRenderer::RenderCameraView( Moonlight::CameraData& camera, bool toBackb
             }
     }
 
+    // Particles and shells allocate views of their own, after the froxel passes.
+    m_froxelForwardVolume = froxelForwardVolume;
+    m_lighting.FogForward[2] = bgfx::isValid( froxelForwardVolume ) ? 1.f : 0.f;
+
     if( EnableDebugDraw && options.DebugDraw )
     {
         m_guizmoCallback( m_debugDraw.get() );
@@ -1995,6 +2085,9 @@ void BGFXRenderer::RenderCameraView( Moonlight::CameraData& camera, bool toBackb
     if( sceneEffects && options.Particles && world ) RenderParticles( camera );
     // The shells last: what is behind one (transparents and particles too) shows through it.
     RenderShell( camera, label, transparentState );
+    // The volume is this camera's: nothing later reads it.
+    m_froxelForwardVolume = BGFX_INVALID_HANDLE;
+    m_lighting.FogForward[2] = 0.f;
 
     // A render texture holds its top row first, like an image file. Backends whose framebuffers
     // start at the bottom (OpenGL) get the passes writing it flipped.
@@ -2325,14 +2418,41 @@ void BGFXRenderer::PrepareCameraLighting( Moonlight::CameraData& camera )
 
     const bool localLights = world && !m_localLights.empty();
     m_lighting.Params[1] = localLights ? static_cast<float>( m_localLights.size() ) : 0.f;
+    m_lastClusterBuildGpu = false;
     if( localLights )
     {
         OPTICK_EVENT( "Renderer::BuildLightClusters" );
-        m_clusterBuilder->Build( m_localLights, camera.View, camera.ProjectionMatrix, camera.Near, camera.Far, static_cast<float>( buffer.Width ), static_cast<float>( buffer.Height ) );
-        const std::vector<float>& grid = m_clusterBuilder->GetGrid();
-        bgfx::updateTexture2D( buffer.ClusterGrid, 0, 0, 0, 0, Moonlight::ClusterBuilder::kGridX * Moonlight::ClusterBuilder::kGridY, Moonlight::ClusterBuilder::kGridZ, bgfx::copy( grid.data(), static_cast<uint32_t>( grid.size() * sizeof( float ) ) ) );
-        const uint32_t rows = m_clusterBuilder->GetUsedIndexRows();
-        bgfx::updateTexture2D( buffer.ClusterIndices, 0, 0, 0, 0, Moonlight::ClusterBuilder::kIndexWidth, static_cast<uint16_t>( rows ), bgfx::copy( m_clusterBuilder->GetIndices().data(), rows * Moonlight::ClusterBuilder::kIndexWidth * sizeof( float ) ) );
+        const auto buildStart = std::chrono::steady_clock::now();
+        // Compute first (ME-415): the same lists, without the per-cluster tests or the uploads on
+        // the CPU. The CPU build below stays the fallback.
+        m_lastClusterBuildGpu = BuildLightClustersOnGpu( camera );
+        if( !m_lastClusterBuildGpu )
+        {
+            m_clusterBuilder->Build( m_localLights, camera.View, camera.ProjectionMatrix, camera.Near, camera.Far, static_cast<float>( buffer.Width ), static_cast<float>( buffer.Height ) );
+            const std::vector<float>& grid = m_clusterBuilder->GetGrid();
+            bgfx::updateTexture2D( buffer.ClusterGrid, 0, 0, 0, 0, Moonlight::ClusterBuilder::kGridX * Moonlight::ClusterBuilder::kGridY, Moonlight::ClusterBuilder::kGridZ, bgfx::copy( grid.data(), static_cast<uint32_t>( grid.size() * sizeof( float ) ) ) );
+            const uint32_t rows = m_clusterBuilder->GetUsedIndexRows();
+            bgfx::updateTexture2D( buffer.ClusterIndices, 0, 0, 0, 0, Moonlight::ClusterBuilder::kIndexWidth, static_cast<uint16_t>( rows ), bgfx::copy( m_clusterBuilder->GetIndices().data(), rows * Moonlight::ClusterBuilder::kIndexWidth * sizeof( float ) ) );
+        }
+        if( LogClusterStats )
+        {
+            m_clusterCpuMs += std::chrono::duration<double, std::milli>( std::chrono::steady_clock::now() - buildStart ).count();
+            ++m_clusterBuildCount;
+            if( camera.IsMain && m_currentFrame % 60 == 0 )
+            {
+                const Moonlight::ClusterBuilder::Stats& stats = m_clusterBuilder->GetStats();
+                if( m_lastClusterBuildGpu )
+                {
+                    INFO( "Renderer", std::format( "Clusters, frame {}: {} local lights, built on the GPU ({} prepared); build and upload {:.4f} ms a frame over {} builds since the last line", m_currentFrame, m_localLights.size(), m_clusterBuilder->GetPreparedLights().size(), m_clusterCpuMs / 60.0, m_clusterBuildCount ) );
+                }
+                else
+                {
+                    INFO( "Renderer", std::format( "Clusters, frame {}: {} local lights, {} assignments, {} non-empty clusters, {:.2f} lights per non-empty cluster, longest list {}; build and upload {:.4f} ms a frame over {} builds since the last line", m_currentFrame, m_localLights.size(), stats.Assignments, stats.NonEmptyClusters, stats.NonEmptyClusters > 0 ? static_cast<double>( stats.Assignments ) / stats.NonEmptyClusters : 0.0, stats.MaxLights, m_clusterCpuMs / 60.0, m_clusterBuildCount ) );
+                }
+                m_clusterCpuMs = 0.0;
+                m_clusterBuildCount = 0;
+            }
+        }
 
         const Moonlight::ClusterBuilder::Params& params = m_clusterBuilder->GetParams();
         m_lighting.ClusterParams[0] = params.TileWidth;
@@ -2359,6 +2479,104 @@ void BGFXRenderer::PrepareCameraLighting( Moonlight::CameraData& camera )
     }
     m_lighting.AmbientSky[0] = sky.x; m_lighting.AmbientSky[1] = sky.y; m_lighting.AmbientSky[2] = sky.z;
     m_lighting.AmbientGround[0] = sky.x * 0.45f; m_lighting.AmbientGround[1] = sky.y * 0.4f; m_lighting.AmbientGround[2] = sky.z * 0.35f;
+}
+
+
+bool BGFXRenderer::BuildLightClustersOnGpu( Moonlight::CameraData& camera )
+{
+    if( !m_gpuClusters || !EnableGpuLightClusters || !IsComputeActive() || !Moonlight::ClusterBuilder::TestClusterBoxes || !m_gpuClusters->IsReady() )
+    {
+        return false;
+    }
+    m_gpuClusters->Prune( m_frameIndex );
+    const Moonlight::GpuClusterBuilder::Targets* targets = m_gpuClusters->AcquireTargets( camera.Buffer, m_frameIndex );
+    if( !targets )
+    {
+        return false;
+    }
+    Moonlight::FrameBuffer& buffer = *camera.Buffer;
+    const float width = static_cast<float>( buffer.Width );
+    const float height = static_cast<float>( buffer.Height );
+
+    // --verify-gpu-light-clusters: every 15th frame one camera, taking turns; of every three checks
+    // one is the camera's own lists (every other time the main camera's) and two are random lights
+    // around it (one crowded).
+    if( VerifyGpuLightClusters && !m_clusterVerifier )
+    {
+        m_clusterVerifier = MakeUnique<Moonlight::GpuClusterVerifier>();
+    }
+    else if( !VerifyGpuLightClusters && m_clusterVerifier && !m_clusterVerifier->IsBusy() )
+    {
+        m_clusterVerifier.reset();
+    }
+    if( m_clusterCameraFrame != m_frameIndex )
+    {
+        m_clusterCamerasLastFrame = std::max( m_clusterCamerasThisFrame, 1u );
+        m_clusterCamerasThisFrame = 0;
+        m_clusterCameraFrame = m_frameIndex;
+    }
+    const uint32_t cameraInFrame = m_clusterCamerasThisFrame++;
+    bool verify = false;
+    if( m_clusterVerifier )
+    {
+        m_clusterVerifier->Poll( m_currentFrame );
+    }
+    if( m_clusterVerifier && VerifyGpuLightClusters )
+    {
+        // Every other check of a camera's own lists is the main camera's.
+        const bool wantMain = m_clusterVerifyCount % 6 == 0;
+        verify = !m_clusterVerifier->IsBusy() && m_frameIndex % 15 == 0 && ( wantMain ? camera.IsMain : cameraInFrame == ( m_frameIndex / 15 ) % m_clusterCamerasLastFrame );
+    }
+
+    // The camera's own lists. A check builds them on the CPU too, from the same Prepare.
+    const uint32_t check = m_clusterVerifyCount % 3;
+    const bool verifyOwn = verify && check == 0;
+    if( verifyOwn )
+    {
+        m_clusterBuilder->Build( m_localLights, camera.View, camera.ProjectionMatrix, camera.Near, camera.Far, width, height );
+    }
+    else
+    {
+        m_clusterBuilder->Prepare( m_localLights, camera.View, camera.ProjectionMatrix, camera.Near, camera.Far, width, height );
+    }
+    // No boxes (a degenerate projection, or --cluster-block-bounds): the CPU's block lists.
+    if( !m_clusterBuilder->HasClusterBoxes() )
+    {
+        return false;
+    }
+    char viewName[64];
+    bx::snprintf( viewName, sizeof( viewName ), "%s Light Clusters", camera.IsEditorView ? "Editor" : ( camera.IsMain ? "Main" : "Camera" ) );
+    const bgfx::ViewId view = m_views.Allocate( viewName );
+    if( view == UINT16_MAX )
+    {
+        return false;
+    }
+    if( verify && check != 0 )
+    {
+        // Random lights against this camera's projection, into the verifier's own lists.
+        Moonlight::ClusterBuilder& scratch = m_clusterVerifier->GetScratchBuilder();
+        const std::vector<Moonlight::LightCommand> lights = Moonlight::GpuClusterVerifier::RandomLights( m_clusterVerifyCount, glm::inverse( camera.View.GetInternalMatrix() ), camera.Far, check == 2 );
+        scratch.Build( lights, camera.View, camera.ProjectionMatrix, camera.Near, camera.Far, width, height );
+        const Moonlight::GpuClusterBuilder::Targets* scratchTargets = m_gpuClusters->AcquireTargets( m_clusterVerifier.get(), m_frameIndex );
+        if( scratchTargets && m_gpuClusters->Dispatch( view, scratch, *scratchTargets, m_frameIndex ) )
+        {
+            m_clusterVerifier->Request( m_views.Allocate( "Light Clusters Readback" ), *scratchTargets, scratch, std::format( "frame {}, random seed {}, {} lights{}", m_currentFrame, m_clusterVerifyCount, lights.size(), check == 2 ? ", crowded" : "" ) );
+        }
+        ++m_clusterVerifyCount;
+    }
+
+    if( !m_gpuClusters->Dispatch( view, *m_clusterBuilder, *targets, m_frameIndex ) )
+    {
+        return false;
+    }
+    if( verifyOwn )
+    {
+        m_clusterVerifier->Request( m_views.Allocate( "Light Clusters Readback" ), *targets, *m_clusterBuilder, std::format( "frame {}, {} camera, {} lights", m_currentFrame, camera.IsMain ? "main" : "other", m_localLights.size() ) );
+        ++m_clusterVerifyCount;
+    }
+    m_lighting.ClusterGridTexture = targets->Grid;
+    m_lighting.ClusterIndexTexture = targets->Indices;
+    return true;
 }
 
 
@@ -3530,7 +3748,13 @@ void BGFXRenderer::RenderParticles( Moonlight::CameraData& camera )
             // The particle shader includes the lighting code, so its samplers are always bound.
             BindLighting();
             bgfx::setState( BGFX_STATE_WRITE_RGB | blend );
-            const bgfx::ProgramHandle program = bgfx::isValid( graphProgram ) ? graphProgram : m_particleProgram.GetProgram();
+            bgfx::ProgramHandle program = bgfx::isValid( graphProgram ) ? graphProgram : m_particleProgram.GetProgram();
+            // ME-395: the fog in front comes from the froxel volume (stage 2) while it is valid.
+            if( !bgfx::isValid( graphProgram ) && bgfx::isValid( m_froxelForwardVolume ) && m_particleFroxelProgram.IsLoaded() )
+            {
+                bgfx::setTexture( 2, s_froxelFog, m_froxelForwardVolume, kFroxelForwardSampler );
+                program = m_particleFroxelProgram.GetProgram();
+            }
             if( bgfx::isValid( indirect ) )
             {
                 bgfx::submit( view, program, indirect, 0, 1 );
@@ -3698,6 +3922,14 @@ void BGFXRenderer::BindLighting()
     bgfx::setUniform( u_fogColor, m_lighting.FogColor );
     bgfx::setUniform( u_fogVolume, m_lighting.FogVolume );
     bgfx::setUniform( u_fogForward, m_lighting.FogForward );
+    if( m_lighting.FogForward[2] > 0.5f )
+    {
+        // The froxel volume's grid, for the draws that read it (they bind the volume themselves,
+        // each in its own free stage: RenderParticles, BindMeshDrawState).
+        bgfx::setUniform( u_froxelGrid, m_lighting.FroxelGrid );
+        bgfx::setUniform( u_froxelDepth, m_lighting.FroxelDepth );
+        bgfx::setUniform( u_froxelParams, m_lighting.FroxelParams );
+    }
     if( bgfx::isValid( m_lighting.EnvSpecular ) )
     {
         bgfx::setTexture( 13, s_envSpecular, m_lighting.EnvSpecular );
@@ -3715,7 +3947,29 @@ void BGFXRenderer::BindLighting()
 bgfx::ProgramHandle BGFXRenderer::BindMeshDrawState( const Moonlight::MeshCommand& mesh, uint64_t state, bgfx::ViewId InPrepassView, bool InSkinned, uint32_t InInstances, bool InDepthOnly )
 {
     Moonlight::Material& material = *mesh.MeshMaterial;
-    const bgfx::ProgramHandle program = InSkinned ? material.GetSkinnedProgram() : material.MeshShader.GetProgram();
+    bgfx::ProgramHandle program = InSkinned ? material.GetSkinnedProgram() : material.MeshShader.GetProgram();
+
+    // ME-422: a colour draw outside render texture cameras collects the render textures it binds,
+    // and its submit (SubmitMeshDraw) gets an occlusion query for them. Indirect (GPU-culled)
+    // draws can't carry a query: what they bind counts as shown, as without queries.
+    struct CoveredDrawScope
+    {
+        Moonlight::Texture::CoveredDraw Draw;
+        bool Open = false;
+        ~CoveredDrawScope()
+        {
+            if( Open )
+            {
+                Moonlight::Texture::EndCoveredDraw();
+                Moonlight::Texture::MarkUncovered( Draw );
+            }
+        }
+    } covered;
+    if( m_rtOcclusionActive && !InDepthOnly && !bgfx::isValid( m_bindIndirect ) && !bgfx::isValid( Moonlight::Texture::GetDrawingTarget() ) )
+    {
+        Moonlight::Texture::BeginCoveredDraw( covered.Draw );
+        covered.Open = true;
+    }
 
     // Set vertex and index buffer.
     mesh.SingleMesh->BindVertexBuffer( mesh.PosedVertices );
@@ -3842,6 +4096,20 @@ bgfx::ProgramHandle BGFXRenderer::BindMeshDrawState( const Moonlight::MeshComman
     bgfx::setTexture( 5, s_texOcclusion, textureOr( Moonlight::TextureType::Occlusion, m_whiteTexture ) );
     bgfx::setTexture( 6, s_texMetallic, textureOr( Moonlight::TextureType::Metallic, m_whiteTexture ) );
     bgfx::setTexture( 7, s_texRoughness, textureOr( Moonlight::TextureType::Roughness, m_whiteTexture ) );
+    // ME-395: a stock Standard draw after the fog (FogForward[2], only while the camera's froxel
+    // volume is valid) takes the variant that reads the volume in the roughness map's stage, when
+    // the material has no separate roughness map (the variant then computes exactly what Standard
+    // does). Every other draw keeps its program and the analytic forward fog.
+    if( bgfx::isValid( m_froxelForwardVolume ) && m_lighting.FogForward[2] > 0.5f && !material.GetTexture( Moonlight::TextureType::Roughness ) )
+    {
+        const int variant = InSkinned ? 1 : 0;
+        const bool standard = program.idx == ( InSkinned ? m_standardSkinnedProgram : m_standardProgram ).GetProgram().idx;
+        if( standard && m_standardFroxelPrograms[variant].IsLoaded() )
+        {
+            bgfx::setTexture( 7, s_froxelFog, m_froxelForwardVolume, kFroxelForwardSampler );
+            program = m_standardFroxelPrograms[variant].GetProgram();
+        }
+    }
     // Additive draws add their whole output to the scene: the surface shader leaves the fog's
     // in-scattered light (and a black surface's reflections) out of them (StandardSurface.sh).
     m_lighting.FogForward[1] = ( state & BGFX_STATE_BLEND_MASK ) == BGFX_STATE_BLEND_ADD ? 1.f : 0.f;
@@ -3852,7 +4120,157 @@ bgfx::ProgramHandle BGFXRenderer::BindMeshDrawState( const Moonlight::MeshComman
 
     bgfx::setState( state );
 
+    if( covered.Open )
+    {
+        Moonlight::Texture::EndCoveredDraw();
+        covered.Open = false;
+        // A draw tested EQUAL against the prepass could read 0 samples where the two passes round
+        // a depth differently: it shows its textures, as without queries.
+        const bool equalDepth = ( state & BGFX_STATE_DEPTH_TEST_MASK ) == BGFX_STATE_DEPTH_TEST_EQUAL;
+        if( covered.Draw.Count > 0 && bgfx::isValid( program ) && !equalDepth )
+        {
+            if( bgfx::isValid( m_drawQuery ) )
+            {
+                // A bound draw nobody submitted: its query will never answer, so it counts as seen.
+                for( auto it = m_rtQueries.begin(); it != m_rtQueries.end(); ++it )
+                {
+                    if( it->Handle.idx == m_drawQuery.idx )
+                    {
+                        Moonlight::RenderTextureOcclusion::Get().Resolve( it->Ticket, true );
+                        m_rtQueries.erase( it );
+                        break;
+                    }
+                }
+                bgfx::destroy( m_drawQuery );
+                m_drawQuery = BGFX_INVALID_HANDLE;
+            }
+            const uint32_t ticket = Moonlight::RenderTextureOcclusion::Get().Open( covered.Draw.Handles, covered.Draw.Count );
+            const bgfx::OcclusionQueryHandle query = ticket != 0 ? bgfx::createOcclusionQuery() : bgfx::OcclusionQueryHandle( BGFX_INVALID_HANDLE );
+            if( bgfx::isValid( query ) )
+            {
+                m_drawQuery = query;
+                m_rtQueries.push_back( { query, ticket, static_cast<uint32_t>( m_frameIndex ) } );
+                ++m_rtQueriesOpened;
+            }
+            else
+            {
+                // No query to spare: the draw shows its textures, as without queries.
+                if( ticket != 0 )
+                {
+                    Moonlight::RenderTextureOcclusion::Get().Resolve( ticket, true );
+                }
+                Moonlight::Texture::MarkUncovered( covered.Draw );
+            }
+        }
+        else
+        {
+            Moonlight::Texture::MarkUncovered( covered.Draw );
+        }
+    }
+
     return program;
+}
+
+
+void BGFXRenderer::SubmitMeshDraw( bgfx::ViewId InView, bgfx::ProgramHandle InProgram )
+{
+    if( bgfx::isValid( m_drawQuery ) )
+    {
+        bgfx::submit( InView, InProgram, m_drawQuery );
+        m_drawQuery = BGFX_INVALID_HANDLE;
+        return;
+    }
+    bgfx::submit( InView, InProgram );
+}
+
+
+bool BGFXRenderer::IsRenderTextureOcclusionSupported() const
+{
+    // Every bgfx backend has occlusion queries (there is no caps bit for them), but the Vulkan one
+    // reads their results by draining the GPU queue at the start of the next frame and then
+    // carries on allocating that frame's descriptor sets from the next frame's pool, which is never
+    // reset: VK_ERROR_OUT_OF_POOL_MEMORY within seconds in a venue. A backend that
+    // never answered would only expire its queries as visible.
+    // Metal's backend reads each query's slot of a visibility buffer without checking that the
+    // GPU has finished with it, and the slot keeps the last owner's count (handles are recycled
+    // every frame here): a fresh query could read a stale 0. D3D11, D3D12 and OpenGL check that a
+    // result is ready before taking it.
+    const bgfx::RendererType::Enum type = bgfx::getRendererType();
+    return !m_drawsNothing && ( type == bgfx::RendererType::Direct3D11 || type == bgfx::RendererType::Direct3D12 || type == bgfx::RendererType::OpenGL );
+}
+
+
+void BGFXRenderer::BeginRenderTextureOcclusion()
+{
+    Moonlight::RenderTextureOcclusion& occlusion = Moonlight::RenderTextureOcclusion::Get();
+    const bool active = SkipUnseenRenderTextures && RenderTextureOcclusion && IsRenderTextureOcclusionSupported();
+    if( active != m_rtOcclusionActive || !m_rtOcclusionLogged )
+    {
+        m_rtOcclusionLogged = true;
+        const char* state = active ? "on (screens hidden behind geometry don't count as seen)"
+            : !IsRenderTextureOcclusionSupported() ? "unsupported on this backend (screens in the frustum count as seen)"
+            : "off (screens in the frustum count as seen)";
+        CLog::Log( CLog::LogType::Info, std::string( "Render texture occlusion: " ) + state );
+    }
+    if( !active )
+    {
+        if( m_rtOcclusionActive || !m_rtQueries.empty() )
+        {
+            ReleaseRenderTextureQueries();
+            occlusion.Reset();
+        }
+        m_rtOcclusionActive = false;
+        return;
+    }
+    m_rtOcclusionActive = true;
+    if( bgfx::isValid( m_drawQuery ) )
+    {
+        // Bound last frame and never submitted: it will never answer, so it counts as seen.
+        for( auto it = m_rtQueries.begin(); it != m_rtQueries.end(); ++it )
+        {
+            if( it->Handle.idx == m_drawQuery.idx )
+            {
+                occlusion.Resolve( it->Ticket, true );
+                m_rtQueries.erase( it );
+                break;
+            }
+        }
+        bgfx::destroy( m_drawQuery );
+        m_drawQuery = BGFX_INVALID_HANDLE;
+    }
+    // The answers that arrived (bgfx keeps each query's latest; a fresh handle reads NoResult
+    // until its first). Each handle is used for one draw, then destroyed.
+    const uint32_t frame = static_cast<uint32_t>( m_frameIndex );
+    for( size_t i = 0; i < m_rtQueries.size(); )
+    {
+        RenderTextureQuery& query = m_rtQueries[i];
+        const bgfx::OcclusionQueryResult::Enum result = bgfx::getResult( query.Handle );
+        const bool expired = frame - query.Frame > Moonlight::RenderTextureOcclusion::kMaxPendingFrames;
+        if( result == bgfx::OcclusionQueryResult::NoResult && !expired )
+        {
+            ++i;
+            continue;
+        }
+        occlusion.Resolve( query.Ticket, result != bgfx::OcclusionQueryResult::Invisible );
+        bgfx::destroy( query.Handle );
+        m_rtQueries[i] = m_rtQueries.back();
+        m_rtQueries.pop_back();
+    }
+    occlusion.BeginFrame( frame );
+}
+
+
+void BGFXRenderer::ReleaseRenderTextureQueries()
+{
+    for( const RenderTextureQuery& query : m_rtQueries )
+    {
+        if( bgfx::isValid( query.Handle ) )
+        {
+            bgfx::destroy( query.Handle );
+        }
+    }
+    m_rtQueries.clear();
+    m_drawQuery = BGFX_INVALID_HANDLE;
 }
 
 
@@ -3957,7 +4375,7 @@ void BGFXRenderer::RenderSingleMesh( bgfx::ViewId id, const Moonlight::MeshComma
         bgfx::ProgramHandle program = BindMeshDrawState( mesh, state, InPrepassView );
 
         // Submit primitive for rendering to view 0.
-        bgfx::submit( id, program );
+        SubmitMeshDraw( id, program );
         CountTriangles( id, mesh );
     }
     else
@@ -3982,7 +4400,7 @@ void BGFXRenderer::RenderSkinnedMesh( bgfx::ViewId id, const Moonlight::MeshComm
     const bool skinned = bgfx::isValid( mesh.MeshMaterial->GetSkinnedProgram() ) && bgfx::isValid( mesh.SingleMesh->GetSkinBuffer() );
     bgfx::setInstanceDataBuffer( &idb );
     const bgfx::ProgramHandle program = BindMeshDrawState( mesh, state, InPrepassView, skinned );
-    bgfx::submit( id, program );
+    SubmitMeshDraw( id, program );
     CountTriangles( id, mesh );
 }
 
@@ -4121,7 +4539,7 @@ void BGFXRenderer::RenderMeshInstanced( bgfx::ViewId id, const Moonlight::MeshCo
         bgfx::setInstanceDataBuffer( &idb );
         bgfx::ProgramHandle program = BindMeshDrawState( representative, state, InPrepassView, false, available );
 
-        bgfx::submit( id, program );
+        SubmitMeshDraw( id, program );
         CountTriangles( id, representative, available );
 
         offset += available;
@@ -4268,6 +4686,7 @@ uint32_t BGFXRenderer::SubmitFrame()
 {
     const uint32_t slot = ( m_currentFrame + 1 ) % kFrameHistory;
     const int64_t handOff = bx::getHPCounter();
+    m_renderSubmitMilliseconds = m_renderStartTicks > 0 && handOff >= m_renderStartTicks ? double( handOff - m_renderStartTicks ) * 1000.0 / double( bx::getHPFrequency() ) : 0.0;
     if( m_frameNumbers[slot] == m_currentFrame + 1 )
     {
         m_frameHandOffTicks[slot] = handOff;

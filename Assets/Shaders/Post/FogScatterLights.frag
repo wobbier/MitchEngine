@@ -74,6 +74,65 @@ vec2 fogRayCone(vec3 _fromApex, vec3 _dir, vec3 _axis, float _cosOuter)
 	return midAxis > 0.0 ? vec2(t1, t0) : vec2(1.0, 0.0);
 }
 
+// The stretch of a ray inside the slab _lo <= dot(p - centre, _axis) <= _hi; _fromCentre is
+// origin - centre. Unbounded when the ray runs along the slab inside it.
+vec2 fogRaySlab(vec3 _fromCentre, vec3 _dir, vec3 _axis, float _lo, float _hi)
+{
+	float offset = dot(_fromCentre, _axis);
+	float speed = dot(_dir, _axis);
+	if (abs(speed) < 1e-6)
+	{
+		return offset >= _lo && offset <= _hi ? vec2(-1e9, 1e9) : vec2(1.0, 0.0);
+	}
+	float a = (_lo - offset) / speed;
+	float b = (_hi - offset) / speed;
+	return vec2(min(a, b), max(a, b));
+}
+
+// The overlap of two stretches (empty when y <= x).
+vec2 fogSpanIntersect(vec2 _a, vec2 _b)
+{
+	return vec2(max(_a.x, _b.x), min(_a.y, _b.y));
+}
+
+// The smallest stretch holding both (pieces of one convex body along a line form one interval).
+vec2 fogSpanUnion(vec2 _a, vec2 _b)
+{
+	if (_a.y <= _a.x)
+	{
+		return _b;
+	}
+	if (_b.y <= _b.x)
+	{
+		return _a;
+	}
+	return vec2(min(_a.x, _b.x), max(_a.y, _b.y));
+}
+
+// The stretch of a ray inside a capsule: the segment centre +- _axis * _half swept by _radius.
+// _fromCentre is origin - centre.
+vec2 fogRayCapsule(vec3 _fromCentre, vec3 _dir, vec3 _axis, float _half, float _radius)
+{
+	vec3 o = _fromCentre - _axis * dot(_fromCentre, _axis);
+	vec3 d = _dir - _axis * dot(_dir, _axis);
+	float a = dot(d, d);
+	float b = dot(o, d);
+	float c = dot(o, o) - _radius * _radius;
+	vec2 tube = vec2(1.0, 0.0);
+	if (a < 1e-8)
+	{
+		tube = c <= 0.0 ? vec2(-1e9, 1e9) : vec2(1.0, 0.0);
+	}
+	else if (b * b - a * c > 0.0)
+	{
+		float h = sqrt(b * b - a * c);
+		tube = vec2((-b - h) / a, (-b + h) / a);
+	}
+	vec2 side = fogSpanIntersect(tube, fogRaySlab(_fromCentre, _dir, _axis, -_half, _half));
+	vec2 ends = fogSpanUnion(fogRaySphere(_axis * _half - _fromCentre, _dir, _radius), fogRaySphere(-_axis * _half - _fromCentre, _dir, _radius));
+	return fogSpanUnion(side, ends);
+}
+
 // One hardware-filtered tap of a spot or point light's shadow at a point in the air (surfaces
 // take nine, localShadow); the march's jitter and the resolves soften it. _info is the light's
 // shadow texel (slot, texel size per unit distance, depth bias, normal bias), _L points at the light.
@@ -113,9 +172,10 @@ float fogLocalShadow(vec3 _position, vec3 _L, float _distance, vec4 _info, float
 }
 
 // One local light's in-scattering along the ray, integrated on its own: the ray is clipped to the
-// light's range sphere and, for a spot, its cone, and _samples jittered samples go into what is
-// left, spaced evenly in the angle seen from the light (equi-angular, so they follow the 1 / d^2
-// falloff). A beam is therefore sampled where it is, however thin, and a light the ray misses costs
+// light's range sphere and, for a spot, its cone (for a bar, box or rectangle, the body its range
+// reaches: a capsule, a grown cuboid, or a front slab and cone), and _samples jittered samples go
+// into what is left, spaced evenly in the angle seen from the light (equi-angular, so they follow
+// the 1 / d^2 falloff). A beam is therefore sampled where it is, however thin, and a light the ray misses costs
 // its two or three data texels. The fog between the camera and each sample is the closed form.
 // Returns radiance * phase, already weighted by the fog's scattering and transmittance.
 vec3 fogLightBeam(float _light, vec3 _origin, vec3 _dir, float _marchStart, float _marchEnd, float _jitter, float _samples)
@@ -130,19 +190,26 @@ vec3 fogLightBeam(float _light, vec3 _origin, vec3 _dir, float _marchStart, floa
 	}
 
 	// Extended sources reach their range from the emitter's surface: bound them by its half diagonal.
+	bool extended = lightType > 2.5;
 	float extent = 0.0;
-	if (lightType > 2.5)
+	vec4 axisX = vec4_splat(0.0);
+	vec4 axisY = vec4_splat(0.0);
+	vec4 axisZ = vec4_splat(0.0);
+	if (extended)
 	{
-		float halfX = fetchLightTexel(_light, 5.0).w;
+		axisX = fetchLightTexel(_light, 5.0);
 		if (lightType < 3.5)
 		{
-			extent = halfX + fetchLightTexel(_light, 3.0).y;
+			extent = axisX.w + fetchLightTexel(_light, 3.0).y;
 		}
 		else
 		{
-			float halfY = fetchLightTexel(_light, 6.0).w;
-			float halfZ = lightType < 4.5 ? fetchLightTexel(_light, 7.0).w : 0.0;
-			extent = sqrt(halfX * halfX + halfY * halfY + halfZ * halfZ);
+			axisY = fetchLightTexel(_light, 6.0);
+			if (lightType < 4.5)
+			{
+				axisZ = fetchLightTexel(_light, 7.0);
+			}
+			extent = sqrt(axisX.w * axisX.w + axisY.w * axisY.w + axisZ.w * axisZ.w);
 		}
 	}
 	vec2 span = fogRaySphere(toLight, _dir, t0.w + extent);
@@ -159,6 +226,43 @@ vec3 fogLightBeam(float _light, vec3 _origin, vec3 _dir, float _marchStart, floa
 	if (t3.w <= 0.0)
 	{
 		return vec3_splat(0.0);
+	}
+	if (extended)
+	{
+		// The sphere is loose around a long or flat emitter: clip to the body its range really
+		// reaches, so the samples go where it lights (ME-372). A bar's is a capsule; a box's lies
+		// inside its cuboid grown by the range; a rectangle lights only in front of its face, within
+		// the range along its normal and, for a cone under 90 degrees, inside the cone through the
+		// face's corners (the face swept along the cone stays in it).
+		vec3 fromCentre = -toLight;
+		if (lightType < 3.5)
+		{
+			span = fogSpanIntersect(span, fogRayCapsule(fromCentre, _dir, axisX.xyz, axisX.w, t0.w + t3.y));
+		}
+		else
+		{
+			span = fogSpanIntersect(span, fogRaySlab(fromCentre, _dir, axisX.xyz, -axisX.w - t0.w, axisX.w + t0.w));
+			span = fogSpanIntersect(span, fogRaySlab(fromCentre, _dir, axisY.xyz, -axisY.w - t0.w, axisY.w + t0.w));
+			if (lightType < 4.5)
+			{
+				span = fogSpanIntersect(span, fogRaySlab(fromCentre, _dir, axisZ.xyz, -axisZ.w - t0.w, axisZ.w + t0.w));
+			}
+			else
+			{
+				vec4 face = fetchLightTexel(_light, 2.0);   // normal, cosOuter
+				span = fogSpanIntersect(span, fogRaySlab(fromCentre, _dir, face.xyz, 0.0, t0.w));
+				if (face.w > 0.02 && face.w < 0.9999)
+				{
+					float sinOuter = max(sqrt(max(1.0 - face.w * face.w, 0.0)), 1e-3);
+					float behind = sqrt(axisX.w * axisX.w + axisY.w * axisY.w) * face.w / sinOuter;
+					span = fogSpanIntersect(span, fogRayCone(fromCentre + face.xyz * behind, _dir, face.xyz, face.w));
+				}
+			}
+		}
+		if (span.y <= span.x)
+		{
+			return vec3_splat(0.0);
+		}
 	}
 	if (spot)
 	{

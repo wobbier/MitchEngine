@@ -8,6 +8,7 @@
 #include <filesystem>
 #include <assert.h>
 #include "Texture.h"
+#include "Graphics/RenderTextureOcclusion.h"
 #include "MaterialRevision.h"
 #include "CLog.h"
 #include "Resource/ResourceCache.h"
@@ -51,12 +52,23 @@ namespace
     std::mutex s_edgeMutex;
     std::vector<SampleEdge> s_edges;
 
+    // ME-422: which handles are render textures, the frame each was last used outside any draw an
+    // occlusion query covers, and the covered draw open on this thread (the renderer's).
+    std::atomic<uint8_t> s_isRenderTexture[std::numeric_limits<uint16_t>::max() + 1];
+    std::atomic<uint32_t> s_lastUncovered[std::numeric_limits<uint16_t>::max() + 1];
+    thread_local Moonlight::Texture::CoveredDraw* t_coveredDraw = nullptr;
+
     bool IsShownLocked( uint16_t InIdx, uint32_t InNow, uint32_t InWindow, std::vector<uint16_t>& InOutVisiting )
     {
         const uint32_t root = s_lastSampled[InIdx].load( std::memory_order_relaxed );
         if( root != 0 && InNow - root <= InWindow )
         {
-            return true;
+            // Drawn lately: shown unless every recent draw was covered by a query that saw nothing.
+            const uint32_t uncovered = s_lastUncovered[InIdx].load( std::memory_order_relaxed );
+            if( ( uncovered != 0 && InNow - uncovered <= InWindow ) || !Moonlight::RenderTextureOcclusion::Get().IsHidden( InIdx ) )
+            {
+                return true;
+            }
         }
         if( std::find( InOutVisiting.begin(), InOutVisiting.end(), InIdx ) != InOutVisiting.end() || InOutVisiting.size() >= 8 )
         {
@@ -486,7 +498,7 @@ namespace Moonlight
         }
 
         std::vector<uint8_t> fileData;
-        if( !ReadFileBytes( compiledTexture, fileData ) )
+        if( !ReadFileBytes( compiledTexture, fileData ) || fileData.empty() )
         {
             return false;
         }
@@ -676,6 +688,7 @@ namespace Moonlight
             return false;
         }
         m_mips = info.numMips;
+        MarkRenderTextureHandle( TexHandle, true );
         bgfx::setName( TexHandle, FilePath.GetLocalPath().data() );
         // Mipped attachments regenerate their mips whenever a view finishes rendering into them.
         m_renderTarget = bgfx::createFrameBuffer( 1, &TexHandle, false );
@@ -732,6 +745,29 @@ namespace Moonlight
         if( !bgfx::isValid( s_drawingTarget ) )
         {
             s_lastSampled[InHandle.idx].store( frame, std::memory_order_relaxed );
+            if( s_isRenderTexture[InHandle.idx].load( std::memory_order_relaxed ) == 0 )
+            {
+                return;
+            }
+            // ME-422: a render texture inside a draw a query may cover waits for the renderer's
+            // decision; any other use shows it.
+            CoveredDraw* covered = t_coveredDraw;
+            if( covered )
+            {
+                for( uint32_t i = 0; i < covered->Count; ++i )
+                {
+                    if( covered->Handles[i] == InHandle.idx )
+                    {
+                        return;
+                    }
+                }
+                if( covered->Count < kMaxCoveredTextures )
+                {
+                    covered->Handles[covered->Count++] = InHandle.idx;
+                    return;
+                }
+            }
+            s_lastUncovered[InHandle.idx].store( frame, std::memory_order_relaxed );
             return;
         }
         // Inside a render texture camera: an edge from its image to this texture.
@@ -780,8 +816,49 @@ namespace Moonlight
     }
 
 
+    void Texture::MarkRenderTextureHandle( bgfx::TextureHandle InHandle, bool InIsRenderTexture )
+    {
+        if( bgfx::isValid( InHandle ) )
+        {
+            s_isRenderTexture[InHandle.idx].store( InIsRenderTexture ? 1 : 0, std::memory_order_relaxed );
+            s_lastUncovered[InHandle.idx].store( 0, std::memory_order_relaxed );
+            RenderTextureOcclusion::Get().Forget( InHandle.idx );
+        }
+    }
+
+
+    bool Texture::IsRenderTextureHandle( bgfx::TextureHandle InHandle )
+    {
+        return bgfx::isValid( InHandle ) && s_isRenderTexture[InHandle.idx].load( std::memory_order_relaxed ) != 0;
+    }
+
+
+    void Texture::BeginCoveredDraw( CoveredDraw& InOutDraw )
+    {
+        InOutDraw.Count = 0;
+        t_coveredDraw = &InOutDraw;
+    }
+
+
+    void Texture::EndCoveredDraw()
+    {
+        t_coveredDraw = nullptr;
+    }
+
+
+    void Texture::MarkUncovered( const CoveredDraw& InDraw )
+    {
+        const uint32_t frame = s_sampleFrame.load( std::memory_order_relaxed );
+        for( uint32_t i = 0; i < InDraw.Count && i < kMaxCoveredTextures; ++i )
+        {
+            s_lastUncovered[InDraw.Handles[i]].store( frame, std::memory_order_relaxed );
+        }
+    }
+
+
     void Texture::DestroyRenderTarget()
     {
+        MarkRenderTextureHandle( TexHandle, false );
         if( bgfx::isValid( m_renderTarget ) && IsGpuAlive() )
         {
             bgfx::destroy( m_renderTarget );
@@ -1008,6 +1085,10 @@ namespace
     // A grey + alpha PNG as RGBA8: the grey in each colour channel.
     [[maybe_unused]] bool ExpandGreyAlpha( const std::vector<uint8_t>& InData, std::vector<uint8_t>& OutRgba, uint32_t& OutWidth, uint32_t& OutHeight )
     {
+        if( InData.empty() )
+        {
+            return false;
+        }
         bx::DefaultAllocator allocator;
         bimg::ImageContainer* image = bimg::imageParse( &allocator, InData.data(), static_cast<uint32_t>( InData.size() ) );
         if( !image )
@@ -1048,11 +1129,12 @@ namespace
 
 
     // True if any pixel of the image isn't fully opaque. Images that can't be read count as
-    // transparent, so they get a format that keeps alpha.
+    // transparent, so they get a format that keeps alpha. An empty read (a file caught mid-rewrite
+    // by the watcher) is unreadable too: bimg::imageParse dereferences the null data of an empty buffer.
     bool ImageHasTransparency( const std::string& InPath )
     {
         std::vector<uint8_t> data;
-        if( !VFS::Get().ReadBytes( Path( InPath, true ), data ) )
+        if( !VFS::Get().ReadBytes( Path( InPath, true ), data ) || data.empty() )
         {
             return true;
         }

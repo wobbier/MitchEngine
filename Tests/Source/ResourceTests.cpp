@@ -586,5 +586,11 @@ TEST_CASE( "Textures: Auto picks BC5 for normal maps, BC3 for transparency, BC1 
     CHECK( normal.ResolveOutputFormat() == Format::BC5 );
     opaque.OutputFormat = Format::None;
     CHECK( opaque.ResolveOutputFormat() == Format::None );
+    // A source caught mid-rewrite (truncated to nothing) is unreadable, so it keeps alpha
+    // instead of crashing the parse.
+    const std::string emptyPath = ( folder / "Empty.png" ).generic_string();
+    std::ofstream( emptyPath, std::ios::binary ).close();
+    TextureResourceMetadata empty( Path( emptyPath, true ) );
+    CHECK( empty.ResolveOutputFormat() == Format::BC3 );
     std::filesystem::remove_all( folder );
 }

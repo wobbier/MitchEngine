@@ -102,6 +102,8 @@ sequenceDiagram
 
 Scripts run only while the game runs: in the editor that means Play mode, while the game executable runs them from its first frame. Disabled `ScriptComponent`s and inactive entities are skipped. Public fields round-trip as JSON (`GetFieldsJson`/`SetFieldsJson`, no size cap), which is how the inspector saves script data into scenes and how Play-mode snapshots restore it.
 
+Deserializing a `ScriptComponent` that has a live instance writes the fields into it (`SetFieldsJson`), and a different `ScriptName` (or a state without `ScriptFields`) replaces the instance once the component's `Init` has run; that is what makes editor undo / redo, paste and prefab revert of script fields reach the running object (ME-361, `Editor-Havana.md`). Without a live instance the fields wait for the next `EnsureCreated`. Tests drive this without .NET through `ScriptEngine::UseBridgeForTests`, which routes the managed entry points to a C++ stand-in (`Tests/Source/ScriptFieldUndoTests.cpp`).
+
 ### Hot reload (tools builds)
 
 1. The asset watcher sees a `.cs` change and calls `ScriptEngine::RequestReload()`. The inspector's **Rebuild && Reload Scripts** button on `ScriptCore` does the same. This starts `dotnet build` on a worker thread. A change during a build queues one more build.

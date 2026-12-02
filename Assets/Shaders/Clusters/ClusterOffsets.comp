@@ -1,0 +1,52 @@
+// GPU light cluster build, pass 2 of 3 (see ClusterBuild.sh): one group of 256 threads scans the
+// counts in cluster order, a chunk of 256 clusters at a time (Hillis-Steele in groupshared memory,
+// carrying the running sum), and gives each cluster its list offset and the count that fits: like
+// the CPU build, the offset is the running sum clamped to the index texture and the count is cut
+// to the room left. Writes the grid texel (offset, count, 0, 0) and keeps both in the scratch
+// buffer for the fill pass.
+#include "ClusterBuild.sh"
+
+BUFFER_RW(s_clusterCounts, vec4, 1);
+IMAGE2D_WO(s_clusterGridOut, rgba32f, 2);
+
+SHARED uint s_scan[256];
+
+NUM_THREADS(256, 1, 1)
+void main()
+{
+	uint local = gl_LocalInvocationID.x;
+	uint carry = 0u;
+	for (uint chunk = 0u; chunk < CLUSTER_COUNT; chunk += 256u)
+	{
+		uint cluster = chunk + local;
+		uint count = 0u;
+		if (cluster < CLUSTER_COUNT)
+		{
+			count = clusterUint(s_clusterCounts[cluster].x);
+		}
+		// Inclusive scan of the chunk (every thread reaches every barrier).
+		s_scan[local] = count;
+		barrier();
+		for (uint offset = 1u; offset < 256u; offset = offset * 2u)
+		{
+			uint add = 0u;
+			if (local >= offset)
+			{
+				add = s_scan[local - offset];
+			}
+			barrier();
+			s_scan[local] = s_scan[local] + add;
+			barrier();
+		}
+		if (cluster < CLUSTER_COUNT)
+		{
+			uint first = min(carry + s_scan[local] - count, CLUSTER_MAX_INDICES);
+			uint kept = min(count, CLUSTER_MAX_INDICES - first);
+			s_clusterCounts[cluster] = vec4(float(count), float(first), float(kept), 0.0);
+			imageStore(s_clusterGridOut, ivec2(int(cluster % CLUSTER_TILES), int(cluster / CLUSTER_TILES)), vec4(float(first), float(kept), 0.0, 0.0));
+		}
+		carry += s_scan[255u];
+		// Everyone has read the chunk's total before the next chunk overwrites the scan.
+		barrier();
+	}
+}

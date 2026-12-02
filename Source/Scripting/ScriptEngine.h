@@ -61,6 +61,9 @@ public:
     static bool PollReload( bool InMaySwap = true );
     static bool Reload();
     static bool IsHandleAlive( int inHandle );
+    // Tests without .NET: every managed call goes to InBridge, a C++ stand-in, and IsAvailable()
+    // is true; nullptr removes it. Never while .NET is running.
+    static void UseBridgeForTests( const struct ScriptBridgeAPI* InBridge );
 
     // active world
     static void        SetWorld( WeakPtr<World> inWorld );

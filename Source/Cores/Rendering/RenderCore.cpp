@@ -1670,6 +1670,36 @@ void RenderCore::OnEditorInspect()
         {
             ImGui::SetTooltip( "Volumetric fog is lit into a 3D grid and integrated in compute (where compute is active) instead of ray marched per pixel: several times cheaper, but narrow beams come out softer. Off (the default) uses the march" );
         }
+        checkbox( "Froxel Fog On Transparents", renderer.EnableFroxelFogForward );
+        if( ImGui::IsItemHovered() )
+        {
+            ImGui::SetTooltip( "While froxel fog draws, transparent Standard surfaces (without a separate roughness map) and particles read its volume for the fog in front of them, so light shafts lie over them too. Off gives them the analytic fog, as with the march" );
+        }
+        checkbox( "GPU Light Clusters", renderer.EnableGpuLightClusters );
+        if( ImGui::IsItemHovered() )
+        {
+            ImGui::SetTooltip( "Each camera's clustered light lists are built in compute (where compute is active) instead of on the CPU: the same lists, without the per-cluster tests or the uploads on the CPU. Off builds them on the CPU" );
+        }
+        if( renderer.EnableGpuLightClusters )
+        {
+            ImGui::SameLine();
+            ImGui::TextDisabled( renderer.IsLastClusterBuildGpu() ? "on the GPU" : "on the CPU" );
+        }
+        checkbox( "Skip Unseen Render Textures", renderer.SkipUnseenRenderTextures );
+        if( ImGui::IsItemHovered() )
+        {
+            ImGui::SetTooltip( "Render texture cameras skip the frames nothing drawn lately showed their image in. Off renders every render texture on its interval" );
+        }
+        checkbox( "Render Texture Occlusion", renderer.RenderTextureOcclusion );
+        if( ImGui::IsItemHovered() )
+        {
+            ImGui::SetTooltip( "With Skip Unseen Render Textures: screens hidden behind other geometry don't count as showing their render texture (GPU occlusion queries, answered a few frames late). Off by default; Direct3D 11/12 and OpenGL only" );
+        }
+        if( !renderer.IsRenderTextureOcclusionSupported() )
+        {
+            ImGui::SameLine();
+            ImGui::TextDisabled( "unsupported on this backend" );
+        }
         ImGui::TreePop();
     }
 

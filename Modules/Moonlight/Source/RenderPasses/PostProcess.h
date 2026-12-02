@@ -97,6 +97,20 @@ namespace Moonlight
         // is lit with the first slice.
         static constexpr float kFroxelNearDepth = 0.5f;
 
+        // Hardware caps (FeatureCaps.MaxVolumetricLightSamples / MaxFroxelRows, 0 = no cap). A camera's
+        // light samples come down to the cap; 0 (the per-step path) stays 0, since a cap never
+        // changes which path draws. The froxel rows come down to the cap, never below the grid's
+        // 16-row floor.
+        static constexpr int CapVolumetricLightSamples( int InSamples, int InCap )
+        {
+            return InCap > 0 && InSamples > InCap ? InCap : InSamples;
+        }
+        static constexpr int CapFroxelRows( int InRows, int InCap )
+        {
+            return InCap > 0 && InRows > InCap ? ( InCap < kFroxelMinRows ? kFroxelMinRows : InCap ) : InRows;
+        }
+        static constexpr int kFroxelMinRows = 16;
+
         // Seconds since the last frame, for eye adaptation.
         float DeltaSeconds = 1.f / 60.f;
         // Auto exposure meters on a luminance histogram built in compute (AutoExposureLow/HighPercentile)
@@ -106,8 +120,25 @@ namespace Moonlight
         // Froxel fog tuning, for comparing (set from the command line): --froxel-grid-rows N (16..256),
         // --froxel-slices N (0: VolumetricSteps), --froxel-near M (metres, kFroxelNearDepth).
         int FroxelGridRows = kFroxelGridRows;
+        // The hardware cap on FroxelGridRows (FeatureCaps.MaxFroxelRows, 0 = no cap); the renderer
+        // sets it before each camera's fog. The columns follow the capped rows.
+        int MaxFroxelRows = 0;
         int FroxelSlices = 0;
         float FroxelNearDepth = kFroxelNearDepth;
+        // The froxel volume the last RenderFog integrated and composited, for the forward-shaded
+        // draws after it (ME-395: transparents and particles read it through FOG_FROXEL_STAGE shader
+        // variants). Valid only when that camera's fog took the froxel path this frame; every
+        // RenderFog call resets it first. The uniforms are FogFroxel.sh's u_froxelGrid,
+        // u_froxelDepth and u_froxelParams as the apply pass set them.
+        struct FroxelVolumeState
+        {
+            bool Valid = false;
+            bgfx::TextureHandle Volume = BGFX_INVALID_HANDLE;
+            float Grid[4] = {};
+            float Depth[4] = {};
+            float Params[4] = {};
+        };
+        FroxelVolumeState LastFroxelVolume;
         // The frame's local lights the fog shows (Volumetric > 0); the renderer orders them first
         // in the light data, so the per-light fog march loops over these only (ME-409).
         uint32_t FogLocalLightCount = 0;

@@ -59,6 +59,9 @@ public:
         double BackendCpuMilliseconds = -1.0;
         double SubmitAgeMilliseconds = 0.0;
         double FrameWorkMilliseconds = 0.0;
+        // - RenderSubmit: the main thread's time in BGFXRenderer::Render for this frame, from its
+        //   entry (culling, lighting, every pass's draw submission) to the hand-off to bgfx::frame().
+        double RenderSubmitMilliseconds = 0.0;
         // The pacer's delay before this frame's simulation started.
         double PacingDelayMilliseconds = 0.0;
         // Absolute times on one clock, in milliseconds, for working out latency bounds from a

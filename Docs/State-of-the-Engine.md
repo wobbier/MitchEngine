@@ -83,6 +83,7 @@ Impact (H/M/L) × Effort (S/M/L). Grouped so related items can share one work se
 | ~~Point-light shadows~~ | — | — | Done: six faces per light in the local shadow atlas |
 | ~~Lit particles~~ | — | — | Done: `ParticleSystem::Lit` shades smoke with the sun, local lights, their shadows and ambient |
 | GPU particles follow-ups | M | M | A GPU sort so Alpha systems can use `Simulation = GPU`; dispatch only the live part of the pool; run it on D3D11 / Metal (the 4090 GPU-side cost is in `Rendering-Pipeline.md`); switch Drumsmith's StageFx emitters over |
+| Half-resolution particles (ME-368) | L | M | Measured, not built: a venue's busiest particle frame would save about 7% of its GPU time on an RTX 4090 at 5120x1440 (`Rendering-Pipeline.md` > Particles > Fill cost). Worth revisiting for weaker GPUs, where fill is a larger share: opt-in per system, a min-depth half-resolution target, a depth-aware composite |
 | ~~Parallel shadow caster culling~~ | — | — | Done: one gather per frame, one parallel cull per pass for all its views (-24% CPU at 57k meshes on a busy machine) |
 | ~~Decals~~ | — | — | Done: `Decal` component, projected through a box onto opaque surfaces, lit with normal maps, angle fade and sort order |
 | Decal receiver masks / DBuffer | M | M | Decals paint everything in their box and replace the surface's shading; a stencil or per-mesh "receives decals" bit, and a DBuffer for normal/roughness-only decals |

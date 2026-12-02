@@ -36,9 +36,10 @@ void AutomationRunner::Init()
     m_perfReportPath = CommandLine::GetString( "--perf-report" );
     m_tracePath = CommandLine::GetString( "--trace" );
     m_frameLogPath = CommandLine::GetString( "--frame-log" );
-    if( !m_frameLogPath.empty() )
+    if( !m_frameLogPath.empty() || !m_perfReportPath.empty() )
     {
-        // Per-view GPU times need bgfx's profiler queries.
+        // GPU times, the frame's and each view's, need bgfx's profiler queries (they read 0.0
+        // without them).
         FrameStats::Get().DetailedGpuTimings = true;
     }
 
@@ -101,6 +102,14 @@ bool AutomationRunner::OnFrameEnd( BGFXRenderer& renderer, double frameMilliseco
         m_textureCameraRenders += FrameStats::Get().GetRenderStats().TextureCameras;
         m_waitRenderTotal += FrameStats::Get().GetRenderStats().WaitRenderMilliseconds;
         m_renderThreadTotal += FrameStats::Get().GetRenderStats().RenderThreadMilliseconds;
+        m_renderSubmitTotal += FrameStats::Get().GetRenderStats().RenderSubmitMilliseconds;
+        for( const FrameStats::GpuView& view : FrameStats::Get().GetRenderStats().Views )
+        {
+            ViewTotal& total = m_viewTotals[view.Name];
+            total.CpuMilliseconds += view.CpuMilliseconds;
+            total.GpuMilliseconds += view.GpuMilliseconds;
+            ++total.Frames;
+        }
         m_gpuTotal += FrameStats::Get().GetRenderStats().GpuMilliseconds;
         m_backendBlockedTotal += std::max( 0.0, FrameStats::Get().GetRenderStats().BackendBlockedMilliseconds );
         m_pacingDelayTotal += FrameStats::Get().GetRenderStats().PacingDelayMilliseconds;
@@ -268,13 +277,19 @@ void AutomationRunner::WritePerfReport() const
         const double frames = static_cast<double>( m_frameTimes.size() );
         report["Renderer"] = { { "Threaded", m_rendererThreaded }, { "MaxFrameLatency", m_maxFrameLatency },
             { "GpuMs", m_gpuTotal / frames }, { "BackendMs", m_renderThreadTotal / frames },
+            { "RenderThreadMs", m_renderThreadTotal / frames }, { "RenderSubmitMs", m_renderSubmitTotal / frames },
             { "WaitRenderMs", m_waitRenderTotal / frames }, { "BackendBlockedMs", m_backendBlockedTotal / frames },
             { "PacingDelayMs", m_pacingDelayTotal / frames } };
     }
     json views = json::array();
     for( const FrameStats::GpuView& view : render.Views )
     {
-        views.push_back( { { "Name", view.Name }, { "GpuMs", view.GpuMilliseconds }, { "Triangles", view.Triangles } } );
+        // Averaged over the frames the view appeared in; Triangles is the last frame's.
+        const auto total = m_viewTotals.find( view.Name );
+        const double count = total != m_viewTotals.end() && total->second.Frames > 0 ? static_cast<double>( total->second.Frames ) : 1.0;
+        const double gpu = total != m_viewTotals.end() ? total->second.GpuMilliseconds / count : view.GpuMilliseconds;
+        const double cpu = total != m_viewTotals.end() ? total->second.CpuMilliseconds / count : view.CpuMilliseconds;
+        views.push_back( { { "Name", view.Name }, { "GpuMs", gpu }, { "CpuMs", cpu }, { "Triangles", view.Triangles } } );
     }
     report["Views"] = views;
     // The job workers, averaged over the measured frames (same shape as a profile frame's).

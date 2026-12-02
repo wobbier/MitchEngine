@@ -497,6 +497,7 @@ namespace
 			ImGui::SeparatorText("Feature Caps");
 			BGFXRenderer& renderer = GetEngine().GetRenderer();
 			bool ao = false, bloom = false, dof = false, volumetric = false, taa = false;
+			int lightSamples = 0;
 			for (const Moonlight::CameraData& camera : renderer.GetCameraCache().Commands)
 			{
 				if (!camera.Buffer || !camera.ShouldRender)
@@ -507,6 +508,10 @@ namespace
 				bloom |= camera.Post.Bloom;
 				dof |= camera.Post.DepthOfField;
 				volumetric |= camera.Post.Fog && camera.Post.VolumetricFog;
+				if (camera.Post.Fog && camera.Post.VolumetricFog)
+				{
+					lightSamples = std::max(lightSamples, camera.Post.VolumetricLightSamples);
+				}
 				taa |= camera.Post.TemporalAA;
 			}
 			const HardwareProfile::FeatureCaps& caps = profile->Caps;
@@ -558,6 +563,9 @@ namespace
 				feature("Bloom", caps.Bloom, bloom);
 				feature("Depth of field", caps.DepthOfField, dof);
 				feature("Volumetric fog", caps.VolumetricFog, volumetric);
+				// The camera cache holds the authored values (the caps apply per render), so this shows what a cap trims.
+				row("Volumetric light samples", size(caps.MaxVolumetricLightSamples), caps.MaxVolumetricLightSamples > 0 && lightSamples > caps.MaxVolumetricLightSamples, std::to_string(lightSamples));
+				row("Froxel fog rows", size(caps.MaxFroxelRows), false, enforced && caps.MaxFroxelRows > 0 ? "Capped when drawn" : "The grid's own");
 				feature("Temporal AA", caps.TemporalAA, taa);
 				feature("Environment lighting", caps.EnvironmentLighting, renderer.EnableEnvironmentLighting);
 				feature("Instancing", caps.Instancing, true);

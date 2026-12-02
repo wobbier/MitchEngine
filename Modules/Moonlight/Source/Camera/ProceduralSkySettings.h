@@ -51,6 +51,9 @@ namespace Moonlight
         // climb's ground, seen down through the gaps). Only while the camera is above that height.
         bool SceneUnderClouds = false;
         float SceneUnderCloudsBelow = 0.f;
+        // And the scene further than this from the camera (metres, level; 0: none), at any height:
+        // a set's far hills stand taller than its ground lies deep, and would show over the cloud.
+        float SceneUnderCloudsBeyond = 0.f;
 
         void Clamp()
         {

@@ -55,6 +55,8 @@ private:
     bool m_hadUpdate = false;
     // saved variables from scene or entity.
     std::string m_savedFields;
+    // Init has run: deserializing a new script name from then on (undo, paste) replaces the instance.
+    bool m_initialised = false;
 
     // Creates the C# instance (with the saved fields) if there isn't a live one.
     void EnsureCreated();

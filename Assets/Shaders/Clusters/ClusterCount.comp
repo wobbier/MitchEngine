@@ -1,0 +1,31 @@
+// GPU light cluster build, pass 1 of 3 (see ClusterBuild.sh): each cluster's light count.
+#include "ClusterBuild.sh"
+
+BUFFER_WO(s_clusterCounts, vec4, 1);
+
+NUM_THREADS(64, 1, 1)
+void main()
+{
+	uint cluster = gl_GlobalInvocationID.x;
+	if (cluster >= CLUSTER_COUNT)
+	{
+		return;
+	}
+	vec3 boxMin;
+	vec3 boxMax;
+	clusterBox(cluster, boxMin, boxMax);
+	uint lights = clusterUint(u_clusterBuild.x);
+	uint count = 0u;
+	for (uint i = 0u; i < lights; ++i)
+	{
+		if (count >= CLUSTER_MAX_LIGHTS)
+		{
+			break;
+		}
+		if (clusterTakesLight(i, cluster, boxMin, boxMax))
+		{
+			count += 1u;
+		}
+	}
+	s_clusterCounts[cluster] = vec4(float(count), 0.0, 0.0, 0.0);
+}

@@ -112,6 +112,8 @@
                 "DepthOfField": true,
                 "VolumetricFog": true,
                 "MaxVolumetricSteps": 64,
+                "MaxVolumetricLightSamples": 4,
+                "MaxFroxelRows": 60,
                 "TemporalAA": true,
                 "EnvironmentLighting": true,
                 "Instancing": true
@@ -137,7 +139,9 @@
             "Caps": {
                 "MaxTextureSize": 2048,
                 "MaxShadowResolution": 2048,
-                "MaxVolumetricSteps": 16
+                "MaxVolumetricSteps": 16,
+                "MaxVolumetricLightSamples": 4,
+                "MaxFroxelRows": 60
             }
         },
         {

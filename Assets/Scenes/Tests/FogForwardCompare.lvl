@@ -1,0 +1,527 @@
+{
+    "Version": 2,
+    "Cores": [],
+    "Entities": [
+        {
+            "GUID": "f0f1000000000001",
+            "Name": "Camera",
+            "DestroyOnLoad": true,
+            "Components": [
+                {
+                    "Type": "Transform",
+                    "Position": [
+                        0.0,
+                        2.2,
+                        -9.0
+                    ],
+                    "Rotation": [
+                        4.0,
+                        0.0,
+                        0.0
+                    ],
+                    "Scale": [
+                        1,
+                        1,
+                        1
+                    ]
+                },
+                {
+                    "Type": "Camera",
+                    "ClearType": "Color",
+                    "ClearColor": [
+                        0,
+                        0,
+                        0
+                    ],
+                    "IsCurrent": true,
+                    "Near": 0.1,
+                    "Far": 100.0,
+                    "FieldOfView": 55.0
+                },
+                {
+                    "Type": "PostProcess",
+                    "AutoExposure": false,
+                    "Bloom": false,
+                    "AmbientOcclusion": false,
+                    "TemporalAA": false,
+                    "FXAA": false,
+                    "VignetteIntensity": 0.0,
+                    "Fog": true,
+                    "FogColor": [
+                        0.01,
+                        0.01,
+                        0.012
+                    ],
+                    "FogDensity": 0.06,
+                    "FogHeight": 0.0,
+                    "FogHeightFalloff": 0.0,
+                    "FogStartDistance": 0.0,
+                    "FogMaxOpacity": 1.0,
+                    "FogSunIntensity": 1.0,
+                    "ExposureCompensation": 2.0,
+                    "VolumetricFog": true,
+                    "VolumetricDistance": 40.0,
+                    "VolumetricSteps": 64,
+                    "VolumetricTemporal": true,
+                    "FogLocalAnisotropy": 0.0,
+                    "FroxelFog": false,
+                    "VolumetricLightSamples": 8
+                }
+            ]
+        },
+        {
+            "GUID": "f0f1000000000002",
+            "Name": "Floor",
+            "DestroyOnLoad": true,
+            "Components": [
+                {
+                    "Type": "Transform",
+                    "Position": [
+                        0.0,
+                        -0.05,
+                        4.0
+                    ],
+                    "Rotation": [
+                        0,
+                        0,
+                        0
+                    ],
+                    "Scale": [
+                        30.0,
+                        0.1,
+                        30.0
+                    ]
+                },
+                {
+                    "Type": "Mesh",
+                    "MeshType": "Model",
+                    "Material": {
+                        "Type": "StandardMaterial",
+                        "DiffuseColor": [
+                            0.3,
+                            0.3,
+                            0.3
+                        ],
+                        "Tiling": [
+                            1.0,
+                            1.0
+                        ],
+                        "Roughness": 0.3
+                    }
+                },
+                {
+                    "Type": "Model",
+                    "ModelPath": "Engine/Assets/cube.obj"
+                }
+            ]
+        },
+        {
+            "GUID": "f0f1000000000003",
+            "Name": "Back wall",
+            "DestroyOnLoad": true,
+            "Components": [
+                {
+                    "Type": "Transform",
+                    "Position": [
+                        0.0,
+                        5.0,
+                        12.0
+                    ],
+                    "Rotation": [
+                        0,
+                        0,
+                        0
+                    ],
+                    "Scale": [
+                        30.0,
+                        10.0,
+                        0.2
+                    ]
+                },
+                {
+                    "Type": "Mesh",
+                    "MeshType": "Model",
+                    "Material": {
+                        "Type": "StandardMaterial",
+                        "DiffuseColor": [
+                            0.3,
+                            0.3,
+                            0.3
+                        ],
+                        "Tiling": [
+                            1.0,
+                            1.0
+                        ],
+                        "Roughness": 0.3
+                    }
+                },
+                {
+                    "Type": "Model",
+                    "ModelPath": "Engine/Assets/cube.obj"
+                }
+            ]
+        },
+        {
+            "GUID": "f0f1000000000004",
+            "Name": "Beam middle",
+            "DestroyOnLoad": true,
+            "Components": [
+                {
+                    "Type": "Transform",
+                    "Position": [
+                        0.0,
+                        7.0,
+                        1.5
+                    ],
+                    "Rotation": [
+                        90.0,
+                        0.0,
+                        0.0
+                    ],
+                    "Scale": [
+                        1,
+                        1,
+                        1
+                    ]
+                },
+                {
+                    "Type": "Light",
+                    "LightType": "Spot",
+                    "Color": [
+                        1.0,
+                        0.95,
+                        0.85
+                    ],
+                    "Intensity": 40.0,
+                    "Range": 10.0,
+                    "InnerConeAngle": 8.0,
+                    "OuterConeAngle": 12.0
+                }
+            ]
+        },
+        {
+            "GUID": "f0f1000000000005",
+            "Name": "Glass",
+            "DestroyOnLoad": true,
+            "Components": [
+                {
+                    "Type": "Transform",
+                    "Position": [
+                        0.0,
+                        1.6,
+                        3.0
+                    ],
+                    "Rotation": [
+                        0,
+                        0,
+                        0
+                    ],
+                    "Scale": [
+                        2.6,
+                        2.6,
+                        0.05
+                    ]
+                },
+                {
+                    "Type": "Mesh",
+                    "MeshType": "Model",
+                    "Material": {
+                        "Type": "StandardMaterial",
+                        "DiffuseColor": [
+                            0.5,
+                            0.8,
+                            1.0
+                        ],
+                        "Tiling": [
+                            1.0,
+                            1.0
+                        ],
+                        "Roughness": 0.3,
+                        "RenderMode": 1,
+                        "Opacity": 0.6
+                    }
+                },
+                {
+                    "Type": "Model",
+                    "ModelPath": "Engine/Assets/cube.obj"
+                }
+            ]
+        },
+        {
+            "GUID": "f0f1000000000006",
+            "Name": "Beam left",
+            "DestroyOnLoad": true,
+            "Components": [
+                {
+                    "Type": "Transform",
+                    "Position": [
+                        -4.0,
+                        7.0,
+                        1.5
+                    ],
+                    "Rotation": [
+                        90.0,
+                        0.0,
+                        0.0
+                    ],
+                    "Scale": [
+                        1,
+                        1,
+                        1
+                    ]
+                },
+                {
+                    "Type": "Light",
+                    "LightType": "Spot",
+                    "Color": [
+                        1.0,
+                        0.7,
+                        0.3
+                    ],
+                    "Intensity": 40.0,
+                    "Range": 10.0,
+                    "InnerConeAngle": 8.0,
+                    "OuterConeAngle": 12.0
+                }
+            ]
+        },
+        {
+            "GUID": "f0f1000000000007",
+            "Name": "Smoke",
+            "DestroyOnLoad": true,
+            "Components": [
+                {
+                    "Type": "Transform",
+                    "Position": [
+                        -4.0,
+                        1.6,
+                        3.2
+                    ],
+                    "Rotation": [
+                        0,
+                        0,
+                        0
+                    ],
+                    "Scale": [
+                        1,
+                        1,
+                        1
+                    ]
+                },
+                {
+                    "Type": "ParticleSystem",
+                    "Blend": "Alpha",
+                    "EmissionRate": 40.0,
+                    "Lifetime": [
+                        6.0,
+                        6.0
+                    ],
+                    "Speed": [
+                        0.05,
+                        0.1
+                    ],
+                    "Size": [
+                        1.2,
+                        1.6
+                    ],
+                    "EndSize": 1.6,
+                    "StartColor": [
+                        0.6,
+                        0.6,
+                        0.6
+                    ],
+                    "StartColor2": [
+                        0.6,
+                        0.6,
+                        0.6
+                    ],
+                    "EndColor": [
+                        0.6,
+                        0.6,
+                        0.6
+                    ],
+                    "StartAlpha": 0.8,
+                    "Intensity": 1.0,
+                    "Gravity": 0.0,
+                    "NoiseStrength": 0.0,
+                    "SoftParticleDistance": 0.5,
+                    "Lit": true
+                }
+            ]
+        },
+        {
+            "GUID": "f0f1000000000008",
+            "Name": "Beam right",
+            "DestroyOnLoad": true,
+            "Components": [
+                {
+                    "Type": "Transform",
+                    "Position": [
+                        4.0,
+                        7.0,
+                        1.5
+                    ],
+                    "Rotation": [
+                        90.0,
+                        0.0,
+                        0.0
+                    ],
+                    "Scale": [
+                        1,
+                        1,
+                        1
+                    ]
+                },
+                {
+                    "Type": "Light",
+                    "LightType": "Spot",
+                    "Color": [
+                        0.4,
+                        0.6,
+                        1.0
+                    ],
+                    "Intensity": 40.0,
+                    "Range": 10.0,
+                    "InnerConeAngle": 8.0,
+                    "OuterConeAngle": 12.0
+                }
+            ]
+        },
+        {
+            "GUID": "f0f1000000000009",
+            "Name": "Glow",
+            "DestroyOnLoad": true,
+            "Components": [
+                {
+                    "Type": "Transform",
+                    "Position": [
+                        4.0,
+                        1.6,
+                        3.2
+                    ],
+                    "Rotation": [
+                        0,
+                        0,
+                        0
+                    ],
+                    "Scale": [
+                        1,
+                        1,
+                        1
+                    ]
+                },
+                {
+                    "Type": "ParticleSystem",
+                    "Blend": "Additive",
+                    "EmissionRate": 40.0,
+                    "Lifetime": [
+                        6.0,
+                        6.0
+                    ],
+                    "Speed": [
+                        0.05,
+                        0.1
+                    ],
+                    "Size": [
+                        1.2,
+                        1.6
+                    ],
+                    "EndSize": 1.6,
+                    "StartColor": [
+                        1.0,
+                        0.3,
+                        0.6
+                    ],
+                    "StartColor2": [
+                        1.0,
+                        0.3,
+                        0.6
+                    ],
+                    "EndColor": [
+                        1.0,
+                        0.3,
+                        0.6
+                    ],
+                    "StartAlpha": 0.5,
+                    "Intensity": 0.6,
+                    "Gravity": 0.0,
+                    "NoiseStrength": 0.0,
+                    "SoftParticleDistance": 0.5,
+                    "Lit": false
+                }
+            ]
+        },
+        {
+            "GUID": "f0f100000000000a",
+            "Name": "Fill",
+            "DestroyOnLoad": true,
+            "Components": [
+                {
+                    "Type": "Transform",
+                    "Position": [
+                        0.0,
+                        4.0,
+                        6.0
+                    ],
+                    "Rotation": [
+                        0,
+                        0,
+                        0
+                    ],
+                    "Scale": [
+                        1,
+                        1,
+                        1
+                    ]
+                },
+                {
+                    "Type": "Light",
+                    "LightType": "Point",
+                    "Color": [
+                        1.0,
+                        1.0,
+                        1.0
+                    ],
+                    "Intensity": 3.0,
+                    "Range": 12.0
+                }
+            ]
+        },
+        {
+            "GUID": "f0f100000000000b",
+            "Name": "No sun",
+            "DestroyOnLoad": true,
+            "Components": [
+                {
+                    "Type": "Transform",
+                    "Position": [
+                        0,
+                        10,
+                        0
+                    ],
+                    "Rotation": [
+                        50.0,
+                        0.0,
+                        0.0
+                    ],
+                    "Scale": [
+                        1,
+                        1,
+                        1
+                    ]
+                },
+                {
+                    "Type": "Light",
+                    "LightType": "Directional",
+                    "DirectionalSource": "Manual",
+                    "Color": [
+                        0.0,
+                        0.0,
+                        0.0
+                    ],
+                    "Intensity": 0.0
+                }
+            ]
+        }
+    ]
+}

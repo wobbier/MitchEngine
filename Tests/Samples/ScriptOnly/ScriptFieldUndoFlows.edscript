@@ -1,0 +1,81 @@
+# ME-361: C# script field edits in the Properties panel undo and redo, one step per gesture, also
+# after Play stops and after a hot reload recreates the script. Run on a copy of Engine/Samples/ScriptOnly
+# (as RunChecks runs ScriptOnlyFlows.edscript; the flow edits the copy's Spinner.cs):
+#   Havana --project <copy> --editor-exec Engine/Tests/Samples/ScriptOnly/ScriptFieldUndoFlows.edscript
+wait-log Project: | 60
+wait 20
+select Spinner
+wait 10
+script-assert DegreesPerSecond | 30
+script-assert BobHeight | 0.25
+
+# A drag on the field is one undo step; undo and redo reach the live script
+imgui-drag ScriptComponent/DegreesPerSecond | 60 0
+script-assert DegreesPerSecond | != 30
+assert-dirty 1
+undo
+script-assert DegreesPerSecond | 30
+redo
+script-assert DegreesPerSecond | != 30
+undo
+script-assert DegreesPerSecond | 30
+
+# A typed value is one step too, and leaves the other field alone
+imgui-type ScriptComponent/BobHeight | 0.75
+script-assert BobHeight | 0.75
+undo
+script-assert BobHeight | 0.25
+redo
+script-assert BobHeight | 0.75
+
+# script-set records like `set`
+script-set DegreesPerSecond | 45
+undo
+script-assert DegreesPerSecond | 30
+redo
+script-assert DegreesPerSecond | 45
+
+# Play and Stop recreate the instance: the history still reaches the new one
+play
+wait-log Spinner started on Spinner | 600
+wait 10
+stop
+wait 10
+select Spinner
+wait 5
+script-assert DegreesPerSecond | 45
+undo
+script-assert DegreesPerSecond | 30
+undo
+script-assert BobHeight | 0.25
+redo
+script-assert BobHeight | 0.75
+
+# A hot reload: undo and redo still reach the script afterwards
+replace-in-file Assets/Scripts/Spinner.cs | public float BobHeight = 0.25f; | public float BobHeight = 0.25f; public int Reloads = 1;
+wait-log Scripts: hot reloaded | 3600
+wait 5
+select Spinner
+wait 5
+script-assert BobHeight | 0.75
+undo
+script-assert BobHeight | 0.25
+redo
+script-assert BobHeight | 0.75
+redo
+script-assert DegreesPerSecond | 45
+undo
+undo
+script-assert DegreesPerSecond | 30
+script-assert BobHeight | 0.25
+
+# Another script name replaces the instance; undo brings the script back with its fields
+script-set BobHeight | 0.5
+set ScriptComponent.ScriptName ""
+wait 2
+undo
+wait 2
+script-assert BobHeight | 0.5
+script-assert DegreesPerSecond | 30
+undo
+script-assert BobHeight | 0.25

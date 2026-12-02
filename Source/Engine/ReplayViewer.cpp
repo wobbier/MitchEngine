@@ -67,6 +67,13 @@ namespace
         return buffer;
     }
 
+#if USING( ME_IMGUI ) && !USING( ME_EDITOR ) && USING( ME_GAME_TOOLS )
+    std::string Vec( const Vector3& InValue )
+    {
+        return Format( "(%.3f, %.3f, %.3f)", InValue.x, InValue.y, InValue.z );
+    }
+#endif
+
     bool Same( const Vector3& InA, const Vector3& InB )
     {
         return InA.x == InB.x && InA.y == InB.y && InA.z == InB.z;

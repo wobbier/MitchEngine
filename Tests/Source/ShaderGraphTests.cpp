@@ -843,6 +843,38 @@ TEST_CASE( "shader compiler: the froxel fog shaders compile for every portable p
 }
 
 
+// ME-395: transparents and particles read the froxel volume through variants of their shaders
+// (FOG_FROXEL_STAGE: a 3D texture in a stage of their own, sixteen in all for Standard). The variants
+// and the shaders whose bodies they now share have to build everywhere.
+TEST_CASE( "shader compiler: the froxel forward fog variants compile for every portable profile" )
+{
+    const std::filesystem::path directory = std::filesystem::path( Path( ".tmp/FroxelForwardShaderTests" ).FullPath );
+    std::filesystem::remove_all( directory );
+    std::filesystem::create_directories( directory );
+    std::string failures;
+    for( const char* name : { "Standard.frag", "StandardFroxel.frag", "Particle.frag", "ParticleFroxel.frag" } )
+    {
+        const std::string source = Path( std::string( "Assets/Shaders/" ) + name ).FullPath;
+        REQUIRE( std::filesystem::exists( source ) );
+        for( const Moonlight::ShaderCompiler::Profile& profile : Moonlight::ShaderCompiler::GetPortableProfiles() )
+        {
+            Moonlight::ShaderCompiler::Request request;
+            request.SourcePath = source;
+            request.OutputPath = ( directory / ( std::string( name ) + "." + profile.Name + ".bin" ) ).string();
+            request.ShaderStage = Moonlight::ShaderCompiler::Stage::Fragment;
+            request.TargetProfile = profile;
+            const Moonlight::ShaderCompiler::Result result = Moonlight::ShaderCompiler::Compile( request );
+            if( !result.Success || !std::filesystem::exists( request.OutputPath ) )
+            {
+                failures += std::string( name ) + " [" + profile.Name + "]\n" + result.Log + "\n";
+            }
+        }
+    }
+    CHECK_MESSAGE( failures.empty(), failures );
+    std::filesystem::remove_all( directory );
+}
+
+
 // ME-389: the GPU culling passes (index buffer reads, groupshared scans, indirect argument writes)
 // build everywhere compute does; ME-400's occlusion passes too (a depth pyramid written through R32F
 // images and read through samplers).
