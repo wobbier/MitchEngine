@@ -93,12 +93,15 @@ namespace MitchTree
         const auto start = std::chrono::steady_clock::now();
         TreeRecipe recipe = InRecipe;
         recipe.Sanitize();
-        // A generated atlas decides where its leaf pictures are.
-        if( recipe.LeafTextures.Generate && recipe.Leaves.Kind != LeafKind::Frond ) recipe.Leaves.Regions = GeneratedLeafRegions( recipe.LeafTextures );
+        // A generated atlas decides where its leaf pictures are, and knows what each one shows:
+        // the cards are cut to that.
+        const bool generatedCards = recipe.LeafTextures.Generate && recipe.Leaves.Kind != LeafKind::Frond;
+        if( generatedCards ) recipe.Leaves.Regions = GeneratedLeafRegions( recipe.LeafTextures );
         TreeMesh mesh;
         const Detail::Skeleton skeleton = Detail::BuildSkeleton( recipe );
         Detail::BuildContext context{ recipe, skeleton };
         context.LodLevels = std::clamp( recipe.Lod.Levels, 0, 4 );
+        if( generatedCards && recipe.Leaves.FitCards && recipe.Leaves.Kind != LeafKind::None ) context.LeafHulls = GeneratedLeafHulls( recipe.LeafTextures, recipe.Foliage.AlphaCutoff );
 
         TreePart bark;
         Detail::BuildBark( context, bark );

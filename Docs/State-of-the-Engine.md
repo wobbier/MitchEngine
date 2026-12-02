@@ -134,7 +134,7 @@ quadrantChart
     "Ultralight removal": [0.9, 0.75]
 ```
 
-### F. Frame time and latency (assessed 2026-11-30, at c6e71768; hitches at fae5746c plus the text warm-up)
+### F. Frame time and latency (assessed 2026-11-30, at c6e71768; hitches at fae5746c plus the text warm-up; the forest's GPU cost at 8676cdcc plus the leaf card change, 2026-12-01)
 
 The question was whether the engine's architecture is wrong for the load now on it, or whether specific things are. Measured on Drumsmith (Profile build, RTX 4090, Ryzen 9950X3D, 5120x1440), it is the second. The facts are in `Rendering-Pipeline.md` (Threads, frame latency and pacing; Retained mesh commands), `Jobs-and-Events.md` and `ECS.md`; this is the reading of them.
 
@@ -147,6 +147,15 @@ The question was whether the engine's architecture is wrong for the load now on 
 - One tool was costing a third of the frame: RenderDoc's hook, loaded by default.
 - **Hitches were a third kind, and none of them showed in an average** (a second pass, at fae5746c plus the text warm-up). All three were work deferred to the worst moment: levels of detail cross-fading on every mesh at once after a camera cut, a font's effect textures built on the frame its text first showed, and a pacer that planned the frame after a hitch from a stale time and left frames starting in pairs for most of a second. With them fixed the longest frame of a 14 s capture is 5.5 ms of main-thread work against a 3.2 ms median (it was 9.8). The method that found them is worth keeping: list the frames whose main-thread work is over twice the median from an untraced `--frame-log`, then name the function with a sampling profiler. `--trace` had a hitch of its own until this pass (about 10 ms on every thread whenever its event buffer doubled; the events are kept in chunks now), so check a hitch seen only in a traced run against an untraced one.
 
+**A card forest on the GPU (2026-12-01, at 8676cdcc plus the leaf card change)**
+
+Drumsmith's highway forest is about 45% of its scene's GPU frame at 5120x1440, and I looked for that in the wrong place first. The counts are in `MitchTree.md` (Leaf cards); this is what I take from them.
+
+- **Overdraw of leaf cards was real and is cheap.** The depth prepass rasterized 119 to 141 million leaf fragments to keep 12 to 14 million. Cutting the cards to their pictures took 36 to 40% of that away for no triangles, and the game thinning one over-dense recipe took it to about half; the prepass's time fell by a quarter and the frame by about 3%, too little to tell from noise in the runs I could make. A fragment of a depth-only alpha test is nearly free on a 4090.
+- **Triangles are what a forest pays for**, twice (prepass and colour). A triangle cost that prepass as much as twenty to forty of its fragments, and the main view drew 6.6 to 6.8 million a pass. Most of them are sub-pixel: the bark's 1.9 to 2.6 million a pass produced 0.6 million fragments and kept a quarter of a million pixels.
+- **Levels of detail on the far rows are not the lever.** Removing every tree beyond 60 m did not move the frame; the two nearest levels are 96% of the leaf fragments and most of the triangles. What is close and at full detail is what costs: the fifty or so trees and bushes nearest the camera.
+- **Nothing told the author.** The recipe that cost the most was a bush 80 cards deep; the editor shows triangles per level and nothing about how deep a crown is or how thick a stem is on screen at the level it is drawn.
+
 **What I would still change, in order**
 
 | Item | Impact | Effort | Notes |
@@ -154,6 +163,8 @@ The question was whether the engine's architecture is wrong for the load now on 
 | Direct3D runs the slow fog path | **H** | S-M | `PostProcess::RenderFog` turns per-light scatter off on Direct3D 11/12 (an unexplained Inf/NaN), so Windows players march every cluster light at every step: the docs measured that path at about 24 ms in the venue. Find the NaN (a guarded divide or an `atan` of 0/0 in `fogLightBeam` is where I'd look) before shipping on Windows |
 | Verify the render thread, frame latency 2 and the EQUAL cutout test on Win64 | **H** | S | Built and measured on Linux/Vulkan only. D3D and Metal need the same stills comparison; macOS stays single-threaded by design |
 | Scenery that moves as a group | **H** | M-L | A treadmill world (Drumsmith's highway: 6,400 trees scroll past the stage) dirties every transform, mesh command, shadow caster and GPU cull record every frame. The moved-only path made each cheap, but the right shape is a group transform applied on the GPU (one matrix per group in the instance data or a uniform), so children at rest relative to their parent cost nothing. Or the game moves the stage and camera instead of the world |
+| MitchTree: bark by its size on screen | M | M | `KeptAt` drops stems by a fixed radius per level (8, 16, 32 mm...) and halves rings and sides, whatever the tree's size or `Lod.Transition`. At levels 2 and 3 of Drumsmith's conifers 50 to 90% of the bark triangles are stems under 2 pixels wide at the largest the level is ever drawn, and bark is about half of that forest's triangles. Decide per stem and level from its width in pixels there (bounds, `Transition`, a reference screen height): drop under a pixel or two, three sides under about four. Full detail has no upper size, so it needs the game to switch levels sooner or its own first level for bark |
+| MitchTree: say how deep a crown is | L-M | S | A "leaf depth" figure on the Tree page (card area facing a side view over the silhouette, per level) and the bark's share of triangles. The bush that cost Drumsmith two thirds of its leaf fragments would have read 80 where the engine's presets read 3 to 14 |
 | Fog: per-tile light lists | M | M | After the step and sample changes the per-light setup (two to three texel fetches and a ray test per light per pixel) is about a third of Fog Scatter. A screen-tile list of the lights whose bounds cover it would cut most of that |
 | Half-resolution linear depth for SSAO, fog resolve and blur | M | M | Each of those taps the full-resolution D32F depth and runs a matrix multiply; one R32F half-res target read by all of them is the usual fix (about 0.2 to 0.3 ms a scene) |
 | Far sun cascades every other frame, small-caster rejection | M | M | Cascades are 0.8 to 1.2 ms a scene and all four render every frame |

@@ -244,3 +244,84 @@ TEST_CASE( "MitchTree: preset assets match the code presets" )
         CHECK_MESSAGE( saved.ToJson() == recipe.ToJson(), "out of date: run the tests with ME_TREE_PRESETS_UPDATE=1" );
     }
 }
+
+
+
+TEST_CASE( "MitchTree: leaf cards are cut to their pictures" )
+{
+    // The summed texture area of a level's leaf triangles, in cards' worth of a picture's cell.
+    const auto cardsOfUv = []( const MitchTree::TreePart& InPart, size_t InLevel, double InCell ) {
+        double area = 0.0;
+        const std::vector<uint32_t>& indices = InPart.Lods[InLevel];
+        for( size_t i = 0; i + 2 < indices.size(); i += 3 )
+        {
+            const Vector2& a = InPart.Vertices[indices[i]].UV;
+            const Vector2& b = InPart.Vertices[indices[i + 1]].UV;
+            const Vector2& c = InPart.Vertices[indices[i + 2]].UV;
+            area += 0.5 * std::fabs( ( static_cast<double>( b.x ) - a.x ) * ( static_cast<double>( c.y ) - a.y ) - ( static_cast<double>( c.x ) - a.x ) * ( static_cast<double>( b.y ) - a.y ) );
+        }
+        return area / InCell;
+    };
+
+    MitchTree::TreeRecipe recipe = TreeGeneratorTest::Preset( "Maple" );
+    recipe.Lod.Levels = 3;
+    recipe.Lod.LeafKeep = 0.5f;
+    const MitchTree::TreeMesh cut = MitchTree::Generate( recipe );
+    const MitchTree::TreePart* leaves = cut.FindPart( "Leaves" );
+    REQUIRE( leaves );
+    const double cards = cut.Statistics.Leaves;
+    REQUIRE( cards > 100.0 );
+    const double cell = 1.0 / ( recipe.LeafTextures.Columns * recipe.LeafTextures.Rows );
+    // Full detail: the picture's outline, well under its cell, for at most six triangles. The
+    // simplified levels: four corners, so two triangles at most and no more than the cell.
+    const double fullCards = cardsOfUv( *leaves, 0, cell );
+    MESSAGE( "a card draws " << fullCards / cards << " of its picture's cell at full detail" );
+    CHECK( fullCards < 0.7 * cards );
+    CHECK( fullCards > 0.1 * cards );
+    CHECK( leaves->Lods[0].size() / 3 <= static_cast<size_t>( cards ) * 6 );
+    CHECK( leaves->Lods[0].size() / 3 >= static_cast<size_t>( cards ) * 2 );
+    double kept = cards;
+    for( size_t level = 1; level < leaves->Lods.size(); ++level )
+    {
+        CAPTURE( level );
+        kept *= recipe.Lod.LeafKeep;
+        const double drawn = cardsOfUv( *leaves, level, cell );
+        // About the level's share of the cards (they are picked by chance, a card at a time).
+        CHECK( drawn < kept * 1.25 );
+        CHECK( drawn > 0.1 * kept * 0.75 );
+        CHECK( leaves->Lods[level].size() / 3 <= static_cast<size_t>( kept * 1.25 ) * 2 );
+    }
+    // Every corner stays in the atlas.
+    bool inside = true;
+    for( const MitchTree::TreeVertex& vertex : leaves->Vertices )
+    {
+        inside &= vertex.UV.x >= -1e-5f && vertex.UV.x <= 1.00001f && vertex.UV.y >= -1e-5f && vertex.UV.y <= 1.00001f;
+    }
+    CHECK( inside );
+
+    // Switched off, every card is its picture's whole rectangle: three rows of two corners, four
+    // triangles, and two for each card of a simplified level.
+    recipe.Leaves.FitCards = false;
+    const MitchTree::TreeMesh uncut = MitchTree::Generate( recipe );
+    const MitchTree::TreePart* rectangles = uncut.FindPart( "Leaves" );
+    REQUIRE( rectangles );
+    CHECK( uncut.Statistics.Leaves == cut.Statistics.Leaves );
+    CHECK( rectangles->Lods[0].size() / 3 == static_cast<size_t>( cards ) * 4 );
+    CHECK( cardsOfUv( *rectangles, 0, cell ) == doctest::Approx( cards ).epsilon( 0.001 ) );
+    for( size_t level = 1; level < rectangles->Lods.size(); ++level )
+    {
+        CAPTURE( level );
+        CHECK( rectangles->Lods[level].size() % 6 == 0 );
+        CHECK( cardsOfUv( *rectangles, level, cell ) == doctest::Approx( static_cast<double>( rectangles->Lods[level].size() / 6 ) ).epsilon( 0.001 ) );
+    }
+    // So is a texture the generator can't see into (the recipe's own map), whatever the switch.
+    recipe.Leaves.FitCards = true;
+    recipe.LeafTextures.Generate = false;
+    const MitchTree::TreeMesh whole = MitchTree::Generate( recipe );
+    const MitchTree::TreePart* authored = whole.FindPart( "Leaves" );
+    REQUIRE( authored );
+    const double wholeCards = whole.Statistics.Leaves;
+    CHECK( authored->Lods[0].size() / 3 == static_cast<size_t>( wholeCards ) * 4 );
+    CHECK( cardsOfUv( *authored, 0, 1.0 ) == doctest::Approx( wholeCards ).epsilon( 0.001 ) );
+    CHECK( authored->Lods[2].size() % 6 == 0 );
+}

@@ -148,6 +148,7 @@
         "Curl": 15.0,
         "DownAngle": 50.0,
         "DownAngleVariance": 15.0,
+        "FitCards": true,
         "FrondFold": 25.0,
         "FrondWidth": 0.8999999761581421,
         "Kind": "Broadleaf",

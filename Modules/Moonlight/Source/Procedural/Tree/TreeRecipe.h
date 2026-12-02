@@ -110,6 +110,7 @@ namespace MitchTree
         float Curl = 15.f;              // degrees of bend along the length
         float Roundness = 0.6f;         // crown-spherical normals (soft, volumetric lighting)
         bool Crossed = false;           // a second card at 90 degrees (needle sprays)
+        bool FitCards = true;           // cut each card to its picture's outline (a generated leaf texture's)
         float FrondWidth = 0.9f;        // (Frond) metres at the widest point
         float FrondFold = 25.f;         // (Frond) degrees each half folds down from the spine
         std::vector<LeafRegion> Regions;

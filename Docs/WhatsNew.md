@@ -2,6 +2,10 @@
 
 > Shown by Help > What's New, and once by itself whenever this page changes (ED-3). Newest first.
 
+## December 2026: tree leaves
+
+- MitchTree leaf cards are cut to the outline of the twig or spray they picture instead of being drawn as its whole rectangle, most of which the alpha test threw away. A full-detail card covers about half the area it did for about the same triangles (four to six where it had four), and the simplified levels' cards about a fifth less for the same two. Trees with a generated leaf texture get it without a change, and look the same. **Leaves > Fit Cards** in the MitchTree editor switches it off for a recipe.
+
 ## Late November 2026: frame time
 
 - The graphics backend runs on its own thread in game builds. When the CPU is the limit, a frame costs the longer of your game's work and the backend's, not their sum: a heavy scene went from 4.6 to 3.3 ms a frame. `--no-render-thread`, or `"RenderThread": false` in `Engine.cfg`, goes back to one thread.

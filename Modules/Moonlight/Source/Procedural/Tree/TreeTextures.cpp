@@ -9,6 +9,7 @@
 #include <bx/file.h>
 #include <algorithm>
 #include <cmath>
+#include <cstddef>
 #include <cstring>
 #include <list>
 #include <memory>
@@ -594,6 +595,19 @@ namespace MitchTree
         enum class Encoding { Srgb, Linear, Normal };
 
 
+        // A mip texel's alpha from the four above it. Downsample and the outline's alpha chain
+        // (AlphaMips) both go through here, so they hold the same bytes.
+        uint8_t AverageAlpha( uint8_t InA, uint8_t InB, uint8_t InC, uint8_t InD )
+        {
+            float sum = 0.f;
+            sum += InA / 255.f;
+            sum += InB / 255.f;
+            sum += InC / 255.f;
+            sum += InD / 255.f;
+            return Byte( sum * 0.25f );
+        }
+
+
         Image Downsample( const Image& InImage, Encoding InEncoding )
         {
             Image out;
@@ -604,16 +618,18 @@ namespace MitchTree
             {
                 for( int x = 0; x < out.Width; ++x )
                 {
-                    float sum[4] = {};
+                    float sum[3] = {};
+                    uint8_t alpha[4] = {};
                     for( int k = 0; k < 4; ++k )
                     {
                         const int sx = std::min( x * 2 + ( k & 1 ), InImage.Width - 1 ), sy = std::min( y * 2 + ( k >> 1 ), InImage.Height - 1 );
                         const uint8_t* p = &InImage.Pixels[( static_cast<size_t>( sy ) * InImage.Width + sx ) * 4];
-                        for( int c = 0; c < 4; ++c )
+                        for( int c = 0; c < 3; ++c )
                         {
                             const float value = p[c] / 255.f;
-                            sum[c] += ( InEncoding == Encoding::Srgb && c < 3 ) ? ToLinear( value ) : InEncoding == Encoding::Normal && c < 3 ? value * 2.f - 1.f : value;
+                            sum[c] += InEncoding == Encoding::Srgb ? ToLinear( value ) : InEncoding == Encoding::Normal ? value * 2.f - 1.f : value;
                         }
+                        alpha[k] = p[3];
                     }
                     uint8_t* q = &out.Pixels[( static_cast<size_t>( y ) * out.Width + x ) * 4];
                     if( InEncoding == Encoding::Normal )
@@ -625,33 +641,82 @@ namespace MitchTree
                     {
                         for( int c = 0; c < 3; ++c ) q[c] = Byte( InEncoding == Encoding::Srgb ? ToSrgb( sum[c] * 0.25f ) : sum[c] * 0.25f );
                     }
-                    q[3] = Byte( sum[3] * 0.25f );
+                    q[3] = AverageAlpha( alpha[0], alpha[1], alpha[2], alpha[3] );
                 }
             }
             return out;
         }
 
 
-        float Coverage( const Image& InImage, float InScale, float InCutoff )
+        // The share of InCount alpha bytes, InStride apart, that passes the alpha test once scaled.
+        float Coverage( const uint8_t* InAlpha, size_t InCount, size_t InStride, float InScale, float InCutoff )
         {
             size_t covered = 0;
-            for( size_t i = 3; i < InImage.Pixels.size(); i += 4 ) covered += InImage.Pixels[i] / 255.f * InScale > InCutoff;
-            return static_cast<float>( covered ) / static_cast<float>( InImage.Pixels.size() / 4 );
+            for( size_t i = 0; i < InCount; ++i ) covered += InAlpha[i * InStride] / 255.f * InScale > InCutoff;
+            return InCount > 0 ? static_cast<float>( covered ) / static_cast<float>( InCount ) : 0.f;
         }
 
 
         // Scales a mip's alpha so as much of it passes the alpha test as at full resolution
         // (Castano's coverage preservation), so leaves don't thin out with distance.
-        void PreserveCoverage( Image& InOutMip, float InTarget, float InCutoff )
+        void PreserveCoverage( uint8_t* InOutAlpha, size_t InCount, size_t InStride, float InTarget, float InCutoff )
         {
             float low = 0.f, high = 4.f;
             for( int i = 0; i < 12; ++i )
             {
                 const float middle = ( low + high ) * 0.5f;
-                if( Coverage( InOutMip, middle, InCutoff ) < InTarget ) low = middle; else high = middle;
+                if( Coverage( InOutAlpha, InCount, InStride, middle, InCutoff ) < InTarget ) low = middle; else high = middle;
             }
             const float scale = ( low + high ) * 0.5f;
-            for( size_t i = 3; i < InOutMip.Pixels.size(); i += 4 ) InOutMip.Pixels[i] = Byte( InOutMip.Pixels[i] / 255.f * scale );
+            for( size_t i = 0; i < InCount; ++i ) InOutAlpha[i * InStride] = Byte( InOutAlpha[i * InStride] / 255.f * scale );
+        }
+
+
+        // The alpha of a leaf atlas's first InLevels mips as BuildContainer bakes them: the same
+        // averages, the same coverage scaling. What a leaf card can show is decided on these.
+        struct AlphaLevel
+        {
+            int Width = 0;
+            int Height = 0;
+            std::vector<uint8_t> Alpha;
+        };
+
+
+        std::vector<AlphaLevel> AlphaMips( const Image& InImage, float InAlphaCutoff, int InLevels )
+        {
+            std::vector<AlphaLevel> levels;
+            if( InImage.Width <= 0 || InImage.Height <= 0 ) return levels;
+            AlphaLevel level;
+            level.Width = InImage.Width;
+            level.Height = InImage.Height;
+            level.Alpha.resize( static_cast<size_t>( level.Width ) * level.Height );
+            for( size_t i = 0; i < level.Alpha.size(); ++i ) level.Alpha[i] = InImage.Pixels[i * 4 + 3];
+            const float target = Coverage( level.Alpha.data(), level.Alpha.size(), 1, 1.f, InAlphaCutoff );
+            levels.push_back( level );
+            while( static_cast<int>( levels.size() ) < InLevels && ( levels.back().Width > 1 || levels.back().Height > 1 ) )
+            {
+                const AlphaLevel& fine = levels.back();
+                AlphaLevel coarse;
+                coarse.Width = std::max( 1, fine.Width / 2 );
+                coarse.Height = std::max( 1, fine.Height / 2 );
+                coarse.Alpha.resize( static_cast<size_t>( coarse.Width ) * coarse.Height );
+                for( int y = 0; y < coarse.Height; ++y )
+                {
+                    for( int x = 0; x < coarse.Width; ++x )
+                    {
+                        uint8_t alpha[4] = {};
+                        for( int k = 0; k < 4; ++k )
+                        {
+                            const int sx = std::min( x * 2 + ( k & 1 ), fine.Width - 1 ), sy = std::min( y * 2 + ( k >> 1 ), fine.Height - 1 );
+                            alpha[k] = fine.Alpha[static_cast<size_t>( sy ) * fine.Width + sx];
+                        }
+                        coarse.Alpha[static_cast<size_t>( y ) * coarse.Width + x] = AverageAlpha( alpha[0], alpha[1], alpha[2], alpha[3] );
+                    }
+                }
+                PreserveCoverage( coarse.Alpha.data(), coarse.Alpha.size(), 1, target, InAlphaCutoff );
+                levels.push_back( std::move( coarse ) );
+            }
+            return levels;
         }
 
 
@@ -661,7 +726,7 @@ namespace MitchTree
             bimg::ImageContainer* container = bimg::imageAlloc( Moonlight::getDefaultAllocator(), bimg::TextureFormat::RGBA8,
                 static_cast<uint16_t>( InImage.Width ), static_cast<uint16_t>( InImage.Height ), 1, 1, false, true );
             if( !container ) return nullptr;
-            const float target = InAlphaCutoff > 0.f ? Coverage( InImage, 1.f, InAlphaCutoff ) : 0.f;
+            const float target = InAlphaCutoff > 0.f ? Coverage( InImage.Pixels.data() + 3, InImage.Pixels.size() / 4, 4, 1.f, InAlphaCutoff ) : 0.f;
             Image level = InImage;
             for( uint8_t lod = 0; lod < container->m_numMips; ++lod )
             {
@@ -670,7 +735,7 @@ namespace MitchTree
                 if( lod > 0 )
                 {
                     level = Downsample( level, InEncoding );
-                    if( InAlphaCutoff > 0.f ) PreserveCoverage( level, target, InAlphaCutoff );
+                    if( InAlphaCutoff > 0.f ) PreserveCoverage( level.Pixels.data() + 3, level.Pixels.size() / 4, 4, target, InAlphaCutoff );
                 }
                 std::memcpy( const_cast<uint8_t*>( mip.m_data ), level.Pixels.data(), std::min<size_t>( mip.m_size, level.Pixels.size() ) );
             }
@@ -687,6 +752,19 @@ namespace MitchTree
         };
         std::mutex s_cacheMutex;
         std::list<CacheEntry> s_cache;
+
+        // Leaf picture hulls by atlas settings and alpha cutoff. They are a few points each, so they
+        // outlive the images above: growing a tree again (an edit to its branches, a reload) then
+        // needs no atlas.
+        struct HullEntry
+        {
+            std::string Key;
+            std::shared_ptr<const std::vector<std::vector<Vector2>>> Hulls;
+        };
+        std::list<HullEntry> s_hullCache;
+        // The mips a leaf card's outline is fitted to. A card small enough to draw from a coarser
+        // one is a few pixels across: what the outline could cut there is under a pixel.
+        constexpr int kOutlineMips = 5;
 
 
         template<typename Settings>
@@ -769,6 +847,195 @@ namespace MitchTree
             }
         }
         return regions;
+    }
+
+
+    namespace
+    {
+        struct HullPoint
+        {
+            double X = 0.0;
+            double Y = 0.0;
+        };
+
+
+        double Cross( const HullPoint& InOrigin, const HullPoint& InA, const HullPoint& InB )
+        {
+            return ( InA.X - InOrigin.X ) * ( InB.Y - InOrigin.Y ) - ( InA.Y - InOrigin.Y ) * ( InB.X - InOrigin.X );
+        }
+
+
+        // Andrew's monotone chain; collinear points are dropped.
+        std::vector<HullPoint> ConvexHull( std::vector<HullPoint> InPoints )
+        {
+            std::sort( InPoints.begin(), InPoints.end(), []( const HullPoint& a, const HullPoint& b ) { return a.X < b.X || ( a.X == b.X && a.Y < b.Y ); } );
+            InPoints.erase( std::unique( InPoints.begin(), InPoints.end(), []( const HullPoint& a, const HullPoint& b ) { return a.X == b.X && a.Y == b.Y; } ), InPoints.end() );
+            if( InPoints.size() < 3 ) return InPoints;
+            std::vector<HullPoint> hull;
+            for( int pass = 0; pass < 2; ++pass )
+            {
+                const size_t start = hull.size();
+                for( const HullPoint& point : InPoints )
+                {
+                    while( hull.size() >= start + 2 && Cross( hull[hull.size() - 2], hull.back(), point ) <= 0.0 ) hull.pop_back();
+                    hull.push_back( point );
+                }
+                hull.pop_back();
+                std::reverse( InPoints.begin(), InPoints.end() );
+            }
+            return hull;
+        }
+
+
+        // The hull of what one leaf picture can show: its texels that pass the alpha test on each
+        // level, each widened by half a texel (as far as bilinear filtering can carry a passing
+        // alpha), kept inside the picture's rectangle.
+        std::vector<Vector2> RegionHull( const std::vector<AlphaLevel>& InLevels, const LeafRegion& InRegion, float InAlphaCutoff )
+        {
+            const double u0 = InRegion.Rect.x, v0 = InRegion.Rect.y, u1 = InRegion.Rect.z, v1 = InRegion.Rect.w;
+            std::vector<HullPoint> points;
+            for( const AlphaLevel& level : InLevels )
+            {
+                const int x0 = std::clamp( static_cast<int>( std::floor( u0 * level.Width ) ), 0, level.Width ), x1 = std::clamp( static_cast<int>( std::ceil( u1 * level.Width ) ), 0, level.Width );
+                const int y0 = std::clamp( static_cast<int>( std::floor( v0 * level.Height ) ), 0, level.Height ), y1 = std::clamp( static_cast<int>( std::ceil( v1 * level.Height ) ), 0, level.Height );
+                for( int y = y0; y < y1; ++y )
+                {
+                    int first = -1, last = -1;
+                    for( int x = x0; x < x1; ++x )
+                    {
+                        if( level.Alpha[static_cast<size_t>( y ) * level.Width + x] / 255.f >= InAlphaCutoff )
+                        {
+                            if( first < 0 ) first = x;
+                            last = x;
+                        }
+                    }
+                    if( first < 0 ) continue;
+                    const double left = std::clamp( ( first - 0.5 ) / level.Width, u0, u1 ), right = std::clamp( ( last + 1.5 ) / level.Width, u0, u1 );
+                    const double top = std::clamp( ( y - 0.5 ) / level.Height, v0, v1 ), bottom = std::clamp( ( y + 1.5 ) / level.Height, v0, v1 );
+                    points.push_back( { left, top } );
+                    points.push_back( { right, top } );
+                    points.push_back( { left, bottom } );
+                    points.push_back( { right, bottom } );
+                }
+            }
+            std::vector<Vector2> hull;
+            for( const HullPoint& point : ConvexHull( std::move( points ) ) )
+            {
+                hull.push_back( Vector2( static_cast<float>( point.X ), static_cast<float>( point.Y ) ) );
+            }
+            if( hull.size() < 3 ) hull.clear();
+            return hull;
+        }
+    }
+
+
+    std::vector<std::vector<Vector2>> GeneratedLeafHulls( const LeafTexture& InSettings, float InAlphaCutoff )
+    {
+        const std::vector<LeafRegion> regions = GeneratedLeafRegions( InSettings );
+        if( regions.empty() || InAlphaCutoff <= 0.f ) return {};
+        // Generation is serialized, as in BakeChannel: the texture channels of the same tree wait
+        // for this atlas instead of painting their own.
+        std::lock_guard<std::mutex> lock( s_cacheMutex );
+        const std::string key = CacheKey( "leaf", InSettings );
+        const std::string hullKey = key + "@" + std::to_string( InAlphaCutoff );
+        for( auto it = s_hullCache.begin(); it != s_hullCache.end(); ++it )
+        {
+            if( it->Key == hullKey )
+            {
+                s_hullCache.splice( s_hullCache.begin(), s_hullCache, it );
+                return *s_hullCache.front().Hulls;
+            }
+        }
+        std::shared_ptr<const LeafImages> images;
+        {
+            CacheEntry& entry = Cached( key );
+            if( !entry.Leaves ) entry.Leaves = std::make_shared<LeafImages>( GenerateLeaves( InSettings ) );
+            images = entry.Leaves;
+        }
+        const std::vector<AlphaLevel> levels = AlphaMips( images->Color, InAlphaCutoff, kOutlineMips );
+        auto hulls = std::make_shared<std::vector<std::vector<Vector2>>>();
+        for( const LeafRegion& region : regions )
+        {
+            hulls->push_back( RegionHull( levels, region, InAlphaCutoff ) );
+        }
+        s_hullCache.push_front( { hullKey, hulls } );
+        while( s_hullCache.size() > 64 ) s_hullCache.pop_back();
+        return *hulls;
+    }
+
+
+    std::vector<Vector2> FitOutline( const std::vector<Vector2>& InHull, int InMaxVertices, const Vector4& InRect, float InSlack )
+    {
+        const size_t limit = static_cast<size_t>( std::max( InMaxVertices, 4 ) );
+        std::vector<HullPoint> polygon;
+        for( const Vector2& point : InHull ) polygon.push_back( { point.x, point.y } );
+        if( polygon.size() < 3 ) return {};
+        double area = 0.0;
+        for( size_t i = 0; i < polygon.size(); ++i )
+        {
+            const HullPoint& a = polygon[i];
+            const HullPoint& b = polygon[( i + 1 ) % polygon.size()];
+            area += a.X * b.Y - b.X * a.Y;
+        }
+        if( area < 0.0 ) std::reverse( polygon.begin(), polygon.end() );
+        area = std::fabs( area ) * 0.5;
+        // Past the limit, corners go on going while the polygon is still about the hull's size.
+        const double allowed = area * ( 1.0 + std::max( 0.f, InSlack ) );
+        const double slack = 1e-6;
+        while( polygon.size() > 4 )
+        {
+            // Take out the edge b-c whose neighbours, extended until they meet at x, add the least
+            // area. Neighbours that never meet beyond the edge, or meet outside the rectangle (the
+            // card would show the next picture), can't close the polygon.
+            const size_t count = polygon.size();
+            size_t best = count;
+            double bestArea = 0.0;
+            HullPoint bestPoint;
+            for( size_t i = 0; i < count; ++i )
+            {
+                const HullPoint& a = polygon[( i + count - 1 ) % count];
+                const HullPoint& b = polygon[i];
+                const HullPoint& c = polygon[( i + 1 ) % count];
+                const HullPoint& d = polygon[( i + 2 ) % count];
+                const double rx = b.X - a.X, ry = b.Y - a.Y, sx = c.X - d.X, sy = c.Y - d.Y;
+                const double denominator = rx * sy - ry * sx;
+                if( std::fabs( denominator ) < 1e-18 ) continue;
+                const double t = ( ( c.X - b.X ) * sy - ( c.Y - b.Y ) * sx ) / denominator;
+                const double u = ( ( c.X - b.X ) * ry - ( c.Y - b.Y ) * rx ) / denominator;
+                if( t <= 0.0 || u <= 0.0 ) continue;
+                const HullPoint x{ b.X + rx * t, b.Y + ry * t };
+                if( x.X < InRect.x - slack || x.X > InRect.z + slack || x.Y < InRect.y - slack || x.Y > InRect.w + slack ) continue;
+                const double added = 0.5 * std::fabs( Cross( b, x, c ) );
+                if( best == count || added < bestArea )
+                {
+                    best = i;
+                    bestArea = added;
+                    bestPoint = x;
+                }
+            }
+            if( best == count ) break;
+            if( count <= limit && area + bestArea > allowed ) break;
+            area += bestArea;
+            polygon[best] = bestPoint;
+            polygon.erase( polygon.begin() + static_cast<std::ptrdiff_t>( ( best + 1 ) % count ) );
+        }
+        if( polygon.size() > limit )
+        {
+            // Nothing more could go: the hull's own rectangle always holds it.
+            HullPoint low = polygon.front(), high = polygon.front();
+            for( const HullPoint& point : polygon )
+            {
+                low.X = std::min( low.X, point.X ); low.Y = std::min( low.Y, point.Y );
+                high.X = std::max( high.X, point.X ); high.Y = std::max( high.Y, point.Y );
+            }
+            polygon = { low, { high.X, low.Y }, high, { low.X, high.Y } };
+        }
+        std::vector<Vector2> outline;
+        for( const HullPoint& point : polygon )
+        {
+            outline.push_back( Vector2( std::clamp( static_cast<float>( point.X ), InRect.x, InRect.z ), std::clamp( static_cast<float>( point.Y ), InRect.y, InRect.w ) ) );
+        }
+        return outline;
     }
 
 

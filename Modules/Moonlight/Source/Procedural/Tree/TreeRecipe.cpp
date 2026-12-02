@@ -95,6 +95,7 @@ ME_REFLECT_BEGIN( MitchTree::LeafSettings )
     ME_FIELD( Crossed ).Category( "Orientation" ).Tooltip( "Adds a second card at 90 degrees (needle sprays)." );
     ME_FIELD( FrondWidth ).Range( 0.05f, 5.f ).Category( "Frond" );
     ME_FIELD( FrondFold ).Range( 0.f, 80.f ).Category( "Frond" );
+    ME_FIELD( FitCards ).Category( "Texture" ).Tooltip( "Cuts each leaf card to the outline of its picture instead of drawing the picture's whole rectangle: about half the pixels to draw, for two more triangles a card. Needs a generated leaf texture. Switch off if leaves show cut edges (an alpha cutoff lowered on a placed tree's material)." );
     ME_FIELD( Regions ).Category( "Texture" ).Tooltip( "Leaf pictures in the leaf texture. Empty uses the whole texture." );
 ME_REFLECT_END()
 
