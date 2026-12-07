@@ -29,6 +29,23 @@
       "problemMatcher": ["$gcc"]
     },
     {
+      "label": "web-spike-serve",
+      "type": "process",
+      "command": "${workspaceFolder}/Tools/WebSpike/Run.sh",
+      "args": [],
+      "options": { "cwd": "${workspaceFolder}" },
+      "isBackground": true,
+      "problemMatcher": {
+        "owner": "web-spike",
+        "pattern": { "regexp": "^(.*):(\\d+):(\\d+): (error): (.*)$", "file": 1, "line": 2, "column": 3, "severity": 4, "message": 5 },
+        "background": {
+          "activeOnStart": true,
+          "beginsPattern": "^Generating|^==== Building",
+          "endsPattern": "^Web spike ready"
+        }
+      }
+    },
+    {
       "label": "generate-solution",
       "type": "process",
       "command": "${workspaceFolder}/GenerateSolution.sh",

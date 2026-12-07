@@ -204,3 +204,23 @@ Integration checks for the launcher and private extensions:
 ```bash
 python3 -m unittest discover -s Engine/Tests/Tools
 ```
+
+## Web spike: bgfx in a browser
+
+`Tools/WebSpike/Run.sh` builds the pinned bgfx and its examples for WebAssembly with
+Emscripten and serves them at `http://localhost:8765/`. No engine code is compiled; it shows
+bgfx's WebGL2 backend on this machine's browser and GPU. The first example prints bgfx's
+texture-format capabilities and the browser's WebGL2 limits and extensions under the canvas
+(`Tools/WebSpike/helloworld.cpp` replaces bgfx's `00-helloworld`). The build happens in a copy
+under `.tmp/web-spike/`, so the submodules stay clean. Emscripten comes from `emcc` on `PATH`,
+else from `nix shell nixpkgs#emscripten`, which is not pinned by the SDK flake.
+
+In VS Code, "Web spike: bgfx example in Chrome (WebGL2)" runs the script as the background
+task `web-spike-serve` and opens the page in Chrome with the JavaScript debugger attached.
+The server keeps running after the debug session ends; stop it from the Terminal panel.
+
+```bash
+Tools/WebSpike/Run.sh               # build, then serve on port 8765
+Tools/WebSpike/Run.sh --build-only
+Tools/WebSpike/Run.sh --port 9000
+```

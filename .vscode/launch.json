@@ -64,6 +64,14 @@
         { "text": "-enable-pretty-printing", "ignoreFailures": true }
       ],
       "preLaunchTask": "build-tests-game-debug"
+    },
+    {
+      "name": "Web spike: bgfx example in Chrome (WebGL2)",
+      "type": "chrome",
+      "request": "launch",
+      "url": "http://localhost:8765/",
+      "webRoot": "${workspaceFolder}/.tmp/web-spike/bgfx/.build/wasm/bin",
+      "preLaunchTask": "web-spike-serve"
     }
   ],
   "inputs": [
