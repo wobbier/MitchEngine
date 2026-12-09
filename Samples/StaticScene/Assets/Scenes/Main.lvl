@@ -1,0 +1,290 @@
+{
+    "Cores": [],
+    "Scene": [
+        {
+            "Name": "Main Camera",
+            "Components": [
+                {
+                    "Type": "Transform",
+                    "Position": [
+                        0,
+                        2.2,
+                        -6.5
+                    ],
+                    "Rotation": [
+                        14,
+                        0,
+                        0
+                    ],
+                    "Scale": [
+                        1,
+                        1,
+                        1
+                    ]
+                },
+                {
+                    "Type": "Camera",
+                    "ClearType": "Color",
+                    "ClearColor": [
+                        0.32,
+                        0.42,
+                        0.56
+                    ],
+                    "IsCurrent": true,
+                    "Near": 0.1,
+                    "Far": 100.0,
+                    "Zoom": 55.0
+                },
+                {
+                    "Type": "PostProcess",
+                    "AutoExposure": false,
+                    "ExposureCompensation": 0.0,
+                    "Bloom": false,
+                    "AmbientOcclusion": false,
+                    "VignetteIntensity": 0.0,
+                    "FXAA": true,
+                    "TemporalAA": false
+                }
+            ]
+        },
+        {
+            "Name": "Sun",
+            "Components": [
+                {
+                    "Type": "Transform",
+                    "Position": [
+                        0,
+                        10,
+                        -5
+                    ],
+                    "Rotation": [
+                        40,
+                        -35,
+                        0
+                    ],
+                    "Scale": [
+                        1,
+                        1,
+                        1
+                    ]
+                },
+                {
+                    "Type": "Light",
+                    "LightType": "Directional",
+                    "DirectionalSource": "Manual",
+                    "Color": [
+                        1.0,
+                        0.95,
+                        0.88
+                    ],
+                    "Intensity": 2.5,
+                    "CastShadows": true,
+                    "ShadowDistance": 30.0
+                }
+            ]
+        },
+        {
+            "Name": "Lamp",
+            "Components": [
+                {
+                    "Type": "Transform",
+                    "Position": [
+                        1.6,
+                        1.4,
+                        -1.2
+                    ],
+                    "Rotation": [
+                        0,
+                        0,
+                        0
+                    ],
+                    "Scale": [
+                        1,
+                        1,
+                        1
+                    ]
+                },
+                {
+                    "Type": "Light",
+                    "LightType": "Point",
+                    "Color": [
+                        0.35,
+                        0.6,
+                        1.0
+                    ],
+                    "Intensity": 6.0,
+                    "Range": 6.0,
+                    "CastShadows": false
+                }
+            ]
+        },
+        {
+            "Name": "Ground",
+            "Components": [
+                {
+                    "Type": "Transform",
+                    "Position": [
+                        0,
+                        0,
+                        0
+                    ],
+                    "Rotation": [
+                        0,
+                        0,
+                        0
+                    ],
+                    "Scale": [
+                        20,
+                        1,
+                        20
+                    ]
+                },
+                {
+                    "Type": "Mesh",
+                    "MeshType": "Plane",
+                    "Material": {
+                        "Type": "StandardMaterial",
+                        "DiffuseColor": [
+                            1.0,
+                            1.0,
+                            1.0
+                        ],
+                        "Metallic": 0.0,
+                        "Roughness": 0.85,
+                        "Textures": {
+                            "Diffuse": {
+                                "Path": "Assets/Textures/Tiles.png#image-512",
+                                "RenderMode": "Opaque"
+                            }
+                        },
+                        "Tiling": [
+                            10.0,
+                            10.0
+                        ]
+                    }
+                }
+            ]
+        },
+        {
+            "Name": "Crate",
+            "Components": [
+                {
+                    "Type": "Transform",
+                    "Position": [
+                        0,
+                        0.6,
+                        0
+                    ],
+                    "Rotation": [
+                        0,
+                        30,
+                        0
+                    ],
+                    "Scale": [
+                        0.6,
+                        0.6,
+                        0.6
+                    ]
+                },
+                {
+                    "Type": "Mesh",
+                    "MeshType": "Cube",
+                    "Material": {
+                        "Type": "StandardMaterial",
+                        "DiffuseColor": [
+                            1.0,
+                            1.0,
+                            1.0
+                        ],
+                        "Metallic": 0.0,
+                        "Roughness": 0.6,
+                        "Textures": {
+                            "Diffuse": {
+                                "Path": "Assets/Textures/Tiles.png#image-512",
+                                "RenderMode": "Opaque"
+                            }
+                        },
+                        "Tiling": [
+                            1.0,
+                            1.0
+                        ]
+                    }
+                }
+            ]
+        },
+        {
+            "Name": "Ball",
+            "Components": [
+                {
+                    "Type": "Transform",
+                    "Position": [
+                        -1.9,
+                        0.5,
+                        -0.6
+                    ],
+                    "Rotation": [
+                        0,
+                        0,
+                        0
+                    ],
+                    "Scale": [
+                        0.5,
+                        0.5,
+                        0.5
+                    ]
+                },
+                {
+                    "Type": "Mesh",
+                    "MeshType": "Sphere",
+                    "Material": {
+                        "Type": "StandardMaterial",
+                        "DiffuseColor": [
+                            0.25,
+                            0.55,
+                            0.95
+                        ],
+                        "Metallic": 0.0,
+                        "Roughness": 0.3
+                    }
+                }
+            ]
+        },
+        {
+            "Name": "Pillar",
+            "Components": [
+                {
+                    "Type": "Transform",
+                    "Position": [
+                        2.0,
+                        1.0,
+                        1.4
+                    ],
+                    "Rotation": [
+                        0,
+                        15,
+                        0
+                    ],
+                    "Scale": [
+                        0.3,
+                        1.0,
+                        0.3
+                    ]
+                },
+                {
+                    "Type": "Mesh",
+                    "MeshType": "Cube",
+                    "Material": {
+                        "Type": "StandardMaterial",
+                        "DiffuseColor": [
+                            0.9,
+                            0.85,
+                            0.75
+                        ],
+                        "Metallic": 0.0,
+                        "Roughness": 0.7
+                    }
+                }
+            ]
+        }
+    ]
+}

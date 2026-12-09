@@ -1,5 +1,6 @@
 #include "Resource/CookedAssets.h"
 
+#include <algorithm>
 #include <cstdlib>
 #include <mutex>
 
@@ -164,6 +165,9 @@ bool CookedAssets::LoadFrom( const json& InRegistry )
             }
         }
     }
+    m_shipsComputeShaders = m_engineShaderStages.empty() || std::any_of( m_engineShaderStages.begin(), m_engineShaderStages.end(), []( const std::string& InStage ) {
+        return InStage.size() >= 5 && InStage.compare( InStage.size() - 5, 5, ".comp" ) == 0;
+    } );
     {
         std::lock_guard<std::mutex> lock( s_mountMutex );
         s_strippedMount = MakeShared<StrippedSourceMount>( std::move( stripped ) );
@@ -191,6 +195,7 @@ void CookedAssets::Reset()
     m_guids.clear();
     m_atlasSprites.clear();
     m_engineShaderStages.clear();
+    m_shipsComputeShaders = true;
 }
 
 

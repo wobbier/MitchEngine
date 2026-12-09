@@ -87,6 +87,9 @@ namespace Moonlight
     std::vector<SharedPtr<ShaderFile>> PrefetchShaders( const std::vector<std::string>& InStages );
     // Every .vert / .frag / .comp under the engine's Assets/Shaders, as "Assets/Shaders/..." paths.
     std::vector<std::string> FindEngineShaderStages();
+    // Compute can run: the backend supports it (BGFX_CAPS_COMPUTE) and the content has compute
+    // stages (CookedAssets::ShipsComputeShaders: a web cook has none, even on a desktop GPU).
+    bool IsComputeAvailable();
     // Drops the registry's shader references (before the renderer shuts down).
     void ReleaseProgramRegistry();
 

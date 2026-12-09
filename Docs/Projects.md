@@ -13,8 +13,9 @@ mount (`Modules/Dementia/Source/VFS/VFS.cpp`, `Docs/VFS.md`), `ScriptEngine::Get
 (`Modules/Havana/Source/Widgets/OpenProjectWidget.cpp`, `EditorApp::RequestOpenProject`).
 The Hub is `Modules/Havana/Source/Hub/ProjectHub.cpp` over `Source/Tools/Projects/ProjectLibrary.h`
 (recent list, templates, creating a project), and the templates live in `Templates/`.
-The sample is `Samples/ScriptOnly/`. Proof: `Tests/Source/ProjectTests.cpp` and the
-"C#-only project" step of `Tools/RunChecks.sh` (`Tests/Samples/ScriptOnly/`).
+The samples are `Samples/ScriptOnly/` and `Samples/StaticScene/` (scriptless, for the Lean build).
+Proof: `Tests/Source/ProjectTests.cpp` and the "C#-only project" and "Lean build" steps of
+`Tools/RunChecks.sh` (`Tests/Samples/<Sample>/`).
 
 ## What's in a project
 
@@ -183,19 +184,30 @@ checkout as its root when no game surrounds it, and `Tools/SolutionName.sh` name
 
 ## Which engine
 
-`Project::InitFromCommandLine` picks the engine and hands both roots to
-`VFS::SetDefaultRoots`:
+`Project::InitFromCommandLine` picks the engine (`Project::SelectEngine`) and hands both roots to
+`VFS::SetDefaultRoots`. An engine folder holds the engine-only `Assets/Config/HardwareProfiles.json`
+(`Project::IsEngineDirectory`).
 
-1. `<project>/Engine`, when it is an engine (holds the engine-only
-   `Assets/Config/HardwareProfiles.json`, `Project::IsEngineDirectory`). That is every C++ project,
-   and nothing about them changed.
-2. Otherwise, if the folder has a `Project/Game.meproj`, the **running executable's engine**
+1. If the folder has a `Project/Game.meproj`, the **running executable's engine**
    (`Project::FindExecutableEngine`): the nearest `Engine/` at or above the executable's folder, so
    `<checkout>/.build/Editor_Debug/Havana` uses `<checkout>/Engine`. An engine checkout's own
-   builds ([The engine's own solution](#the-engines-own-solution)) find the checkout itself.
+   builds ([The engine's own solution](#the-engines-own-solution)) find the checkout itself. A C++
+   project's own builds find its `Engine/` submodule this way.
+2. Otherwise (no `.meproj`, or no engine above the executable), `<project>/Engine`.
+
+A shared editor or Player from another checkout keeps its own engine even when the project has an
+`Engine/` of its own (ME-490): the executable's code, shaders, `ScriptCore` and data formats are one
+version, and a submodule at another commit lacks the newer shaders and holds binaries built for
+older code. The log says so: `Project: its own Engine/ isn't used; this executable runs the engine
+it was built from (<engine>)` (`Project::IgnoresEmbeddedEngine`). To run a game on its own
+submodule's engine, use that game's own builds. Such a run builds the project's scripts against
+its own engine and writes `.tmp/MitchEngine.props` (see [Scripts](#scripts)); the project's own
+builds remove it again.
 
 Folders without a `.meproj` (a cooked tree, a shipped build, an empty directory with `--pak`)
-never take the second rule, so they never pick up engine files from wherever the executable sits.
+never take the first rule, so they never pick up engine files from wherever the executable sits.
+An engine checkout's own root (its unit tests, a debugger's default working directory) is its own
+engine.
 
 With the engine outside the project, the VFS mounts it at the `Engine/` folder prefix as well as
 under the overlay (`Docs/VFS.md`), so `Engine/...` paths (shaders, tools, engine assets) resolve
@@ -219,7 +231,9 @@ against, and opening the project with another engine rebuilds it.
 The script project finds `ScriptCore` through the MSBuild property `MitchEngineDir`, which defaults
 to the project's `Engine/`. The engine always passes its own (`-p:MitchEngineDir=<engine>/`), and
 when that isn't the project's `Engine/` it also writes `.tmp/MitchEngine.props`, which the script
-project imports, so IDEs opening `Game.Script.csproj` resolve it too. The sample's
+project imports, so IDEs opening `Game.Script.csproj` resolve it too. A build on the project's own
+`Engine/` removes that file (`ScriptEngine::WriteEngineProps`), so one left by another checkout's
+editor or Player doesn't keep pointing IDE builds at that checkout. The sample's
 `Project/Game.Script.csproj` is the template for a C#-only project's. Details in
 `Docs/Scripting-DotNet.md`.
 
@@ -237,11 +251,24 @@ editor's checkout and packages it as the product's executable, with the scripts,
 app-local .NET beside it (`Docs/Building.md`). The Retail Player loads the scripts from beside
 itself, like any shipped game.
 
-## The sample
+## The samples
 
 `Samples/ScriptOnly/` is the smallest C#-only project: one scene (`Samples/ScriptOnly/Assets/Scenes/Main.lvl`,
 also its startup scene), one script (`Samples/ScriptOnly/Assets/Scripts/Spinner.cs`), its `Engine.cfg`, settings and the two
 project files. Copy the folder anywhere to start a project.
+
+`Samples/StaticScene/` (WEB-3) is the engine's own scriptless smoke scene, the reference for the
+Lean build (`config=game_linux_lean`, `Docs/Build-System.md`) and the no-threads mode
+(`Docs/Jobs-and-Events.md`). One static scene (`Assets/Scenes/Main.lvl`, its startup scene): the
+engine's primitive meshes (a ground plane, a cube, a sphere, a pillar), a shadowed directional
+light and a point light, and one generated texture, `Assets/Textures/Tiles.png`. The project has
+only `Project/Game.meproj`, no script project: it needs no C# scripts, audio, sockets, HTTP or UI,
+and nothing in it is cooked. The texture is named as a runtime image
+(`Assets/Textures/Tiles.png#image-512`, `Docs/Resources-and-Assets.md`), which every build decodes
+from the `.png`, so a build without tools or child processes (no `texturec`) shows it too. Its
+reference is `Tests/Samples/StaticScene/Reference/Main.png`, taken with the Debug Player at 120
+frames of 1/60 s (`Tools/ScreenshotRegression.py --frames 120`); the Lean Player matches it, also
+with `--no-threads` and `--callback-loop`.
 
 ## Proof
 
@@ -264,6 +291,30 @@ project files. Copy the folder anywhere to start a project.
   `Main.lvl` must match `Tests/Samples/ScriptOnly/Reference/Main.png` (byte-identical run to run).
   Last, it ships the copy with Build Game and the shipped Retail Player, run from outside the repo
   without a .NET install, must match the same reference.
+- RunChecks' **Lean build** step builds the Lean Player and unit tests, runs the tests, and copies
+  `Samples/StaticScene` to `.tmp/StaticScene` for each of four captures of `Main.lvl`: the Debug
+  Player, then the Lean Player plain, with `--no-threads` and with `--callback-loop`. Each must
+  match `Tests/Samples/StaticScene/Reference/Main.png` within the tool's default tolerance, and the
+  logs must not report a thread started in the no-threads mode. The Lean Player has no shaderc, so
+  the step first compiles the engine shaders whose binaries are missing or stale
+  (`Tools/BuildShaders.sh --changed`). In a game checkout with the scriptless showcases `Look_PS1` and `Physics2D` and their
+  references, the step also captures those with the Debug and the Lean Player.
+- RunChecks' **OpenGL, no compute** step (ME-459, the browser build's renderer path on the desktop)
+  captures `Samples/StaticScene` again with `--renderer gl` (Mesa's llvmpipe under `Headless.sh`)
+  and a `"Compute": false` hardware profile enforced: the Debug Player first (it exports the GLSL
+  shader binaries the Lean Player can't compile), then the Lean Player with `--no-threads`. Both must
+  match the same reference as the Vulkan captures (measured: 0.02% of pixels past the tolerance,
+  mean difference 0.16%), and each log must show OpenGL, the enforced profile, `Hardware caps:
+  compute off` and no compute-dispatch error from `HardwareBudget` (`Docs/Hardware-Profiles.md`). In
+  a game checkout with `Look_PS1`, `Physics2D` and `Lighting` and their references, the Debug Player
+  captures those the same way.
+- RunChecks' **Web cook, Lean Player** step (ME-466, the exit step of the WebAssembly epic's M0)
+  cooks `Samples/StaticScene` for the web (`Havana --cook --platform web --pak`) and runs the Lean
+  Player on that pak with `--renderer gl --hardware-profile Web --enforce-profile --no-threads
+  --callback-loop`, GLSL twins standing in for the cook's ESSL binaries; the capture must match the
+  same reference and `Tools/CheckWebCookReads.py` must find every read in the cook. In a game
+  checkout with `Look_PS1` and its reference, that scene too; from an engine checkout the step
+  says it skipped it (`Docs/Cooking.md`, "A web cook on the desktop").
 - RunChecks' **Templates** step creates a project from every template with checks under
   `Tests/Templates/<Id>/` (`Havana --new-project`, outside the repo) and runs its
   `<Id>Flows.edscript` in the editor: the startup scene opens, and in Play held keys

@@ -301,6 +301,13 @@ std::vector<std::string> Moonlight::FindEngineShaderStages()
 }
 
 
+bool Moonlight::IsComputeAvailable()
+{
+    const bgfx::Caps* caps = bgfx::getCaps();
+    return caps && ( caps->supported & BGFX_CAPS_COMPUTE ) != 0 && CookedAssets::Get().ShipsComputeShaders();
+}
+
+
 std::string Moonlight::GetPlatformString()
 {
     switch( bgfx::getRendererType() )

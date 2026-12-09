@@ -6,6 +6,7 @@
 #include "Jobs/JobSystem.h"
 #include "imgui.h"
 #include "Utils/BGFXUtils.h"
+#include "Resource/CookedAssets.h"
 #include "bx/timer.h"
 #include <bx/string.h>
 #include "Graphics/Material.h"
@@ -119,8 +120,12 @@ void BGFXRenderer::Create( const RendererCreationSettings& settings )
     // macOS stays single-threaded (Metal's layer belongs to the window's thread, the main one), and
     // so does a backend that draws nothing.
     m_threaded = settings.Threaded && settings.Type != bgfx::RendererType::Noop;
-#if USING( ME_PLATFORM_MACOS ) || USING( ME_PLATFORM_UWP ) || USING( ME_HEADLESS )
+#if USING( ME_HEADLESS ) || USING( ME_PLATFORM_MACOS ) || USING( ME_PLATFORM_UWP )
     m_threaded = false;
+#elif USING( ME_PLATFORM_WIN64 ) || USING( ME_PLATFORM_LINUX )
+    // The render thread is allowed.
+#else
+#error "BGFXRenderer::Create: may this platform run bgfx on a render thread?"
 #endif
     if( m_threaded )
     {
@@ -150,8 +155,10 @@ void BGFXRenderer::Create( const RendererCreationSettings& settings )
     init.swapChain.maxFrameLatency = m_maxFrameLatency;
 #if USING( ME_PLATFORM_MACOS )
     init.reset = BGFX_RESET_VSYNC;
-#else
+#elif USING( ME_PLATFORM_WINDOWS ) || USING( ME_PLATFORM_LINUX )
     init.reset = BGFX_RESET_NONE;// | BGFX_RESET_MSAA_X16;
+#else
+#error "BGFXRenderer::Create: no default reset flags for this platform"
 #endif
     if( !m_threaded )
     {
@@ -166,6 +173,10 @@ void BGFXRenderer::Create( const RendererCreationSettings& settings )
     init.type = bgfx::RendererType::Direct3D11;
 #elif USING( ME_PLATFORM_LINUX )
     init.type = bgfx::RendererType::Vulkan;
+#elif USING( ME_PLATFORM_WIN64 ) || USING( ME_PLATFORM_MACOS )
+    // bgfx's own pick (Direct3D, Metal).
+#else
+#error "BGFXRenderer::Create: no default renderer type for this platform"
 #endif
     if( settings.Type != bgfx::RendererType::Count )
     {
@@ -224,7 +235,11 @@ void BGFXRenderer::Create( const RendererCreationSettings& settings )
         snprintf( gpuText, sizeof( gpuText ), "GPU: vendor 0x%04x device 0x%04x (%s)", initCaps->vendorId, initCaps->deviceId, bgfx::getRendererName( bgfx::getRendererType() ) );
         CLog::Log( CLog::LogType::Info, gpuText );
     }
-    CLog::Log( CLog::LogType::Info, std::string( "Compute shaders: " ) + ( IsComputeSupported() ? "supported" : "not supported" ) + " (" + bgfx::getRendererName( bgfx::getRendererType() ) + ")" );
+    CLog::Log( CLog::LogType::Info, std::string( "Compute shaders: " ) + ( IsComputeSupported() ? "supported" : !CookedAssets::Get().ShipsComputeShaders() ? "not in this cook" : "not supported" ) + " (" + bgfx::getRendererName( bgfx::getRendererType() ) + ")" );
+    if( const std::string missingFormats = Moonlight::FrameBuffer::MissingRequiredFormats( *bgfx::getCaps() ); !missingFormats.empty() )
+    {
+        CLog::Log( CLog::LogType::Error, missingFormats );
+    }
     if( settings.InitAssets )
     {
         // Built when the editor view first draws, at its size (bgfx's framebuffer pool is small).
@@ -3419,8 +3434,33 @@ void BGFXRenderer::UpdateGpuCulling()
     if( !m_loggedGpuCulling && m_hasAssets )
     {
         m_loggedGpuCulling = true;
-        CLog::Log( CLog::LogType::Info, std::string( "GPU culling: " ) + ( m_gpuCulling && ( caps & BGFX_CAPS_DRAW_INDIRECT ) != 0
-            ? ( EnableGpuCulling ? "on (compute and draw indirect)" : "available, off (--no-gpu-culling)" ) : "not supported (needs compute and draw indirect)" ) );
+        // What is in effect, first reason first: the device, then the switches that turn it off.
+        const char* state = "on (compute and draw indirect)";
+        if( !m_gpuCulling || ( caps & BGFX_CAPS_DRAW_INDIRECT ) == 0 )
+        {
+            state = "not supported (needs compute and draw indirect)";
+        }
+        else if( !EnableGpuCulling )
+        {
+            state = "available, off (--no-gpu-culling)";
+        }
+        else if( !IsComputeActive() )
+        {
+            state = "available, off (a hardware cap turns compute off)";
+        }
+        else if( !FeatureCaps.Instancing )
+        {
+            state = "available, off (a hardware cap turns instancing off)";
+        }
+        else if( !RetainMeshCommands )
+        {
+            state = "available, off (needs retained mesh commands)";
+        }
+        else if( !m_gpuCulling->IsReady() )
+        {
+            state = "available, off until its compute shaders load";
+        }
+        CLog::Log( CLog::LogType::Info, std::string( "GPU culling: " ) + state );
     }
     if( !wanted )
     {

@@ -64,7 +64,7 @@ TEST_CASE( "cook: assets ship in their runtime form" )
     for( const char* stripped : { "Assets/Textures/Wall.png.meta", "Assets/Shaders/Common.sh", "Assets/Shaders/Standard.var",
              "Assets/Shaders/Standard.frag.spirv.bin.d", "Assets/Scripts/Player.cs", "Assets/ShaderGraphs/Fog.shadergraph",
              "Assets/Scenes/Tests/Flows.edscript", "Assets/Havana/ME-LOGO.png", "Assets/Icons/filled/play.png",
-             "Assets/Config/imgui.cfg", ".tmp/MetadataCache.json", "user://Engine.cfg" } )
+             "Assets/Config/imgui.cfg", ".tmp/MetadataCache.json", "Engine/.tmp/MetadataCache.json", "user://Engine.cfg" } )
     {
         CHECK_MESSAGE( Cook::Classify( stripped ) == AssetKind::Stripped, stripped );
         CHECK( Cook::ShippedFiles( stripped, Cook::Platform::Linux ).empty() );
@@ -181,4 +181,24 @@ TEST_CASE( "cook: a cooked registry stands in for stripped sources, metas and GU
     CHECK_FALSE( CookedAssets::Get().IsCooked() );
     CHECK_FALSE( Path( "Assets/CookRuntime/Wall.png" ).Exists );
     CHECK( CookedAssets::Get().FindMeta( "Assets/CookRuntime/Wall.png" ) == nullptr );
+}
+
+
+TEST_CASE( "cook: a cook without compute stages turns compute off for its content" )
+{
+    CookTest::ScopedCookedRegistry scoped;
+    CHECK( CookedAssets::Get().ShipsComputeShaders() );
+    // A web cook ships graphics stages only (WebGL2 has no compute): a desktop GPU can't run
+    // compute on that content, so the renderer takes its fallbacks (Moonlight::IsComputeAvailable).
+    REQUIRE( CookedAssets::Get().LoadFrom( json::parse( R"({ "Version": 1, "Platform": "web", "Assets": {},
+        "EngineShaderStages": [ "Assets/Shaders/Standard.vert", "Assets/Shaders/Standard.frag" ] })" ) ) );
+    CHECK_FALSE( CookedAssets::Get().ShipsComputeShaders() );
+    REQUIRE( CookedAssets::Get().LoadFrom( json::parse( R"({ "Version": 1, "Platform": "linux", "Assets": {},
+        "EngineShaderStages": [ "Assets/Shaders/Standard.vert", "Assets/Shaders/Particles/ParticleSim.comp" ] })" ) ) );
+    CHECK( CookedAssets::Get().ShipsComputeShaders() );
+    // A registry listing no stages says nothing about compute.
+    REQUIRE( CookedAssets::Get().LoadFrom( json::parse( R"({ "Version": 1, "Assets": {} })" ) ) );
+    CHECK( CookedAssets::Get().ShipsComputeShaders() );
+    CookedAssets::Get().Reset();
+    CHECK( CookedAssets::Get().ShipsComputeShaders() );
 }

@@ -79,7 +79,7 @@ Moonlight::GpuClusterBuilder::~GpuClusterBuilder()
 bool Moonlight::GpuClusterBuilder::IsSupported()
 {
     const bgfx::Caps* caps = bgfx::getCaps();
-    if( !caps || !( caps->supported & BGFX_CAPS_COMPUTE ) )
+    if( !caps || !IsComputeAvailable() )
     {
         return false;
     }

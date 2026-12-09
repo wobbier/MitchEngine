@@ -24,7 +24,7 @@ Engine/Tools/Headless.sh ./.build/Editor_Debug/Havana --cook --scene Assets/Scen
 | `--scene <lvl>` (repeatable) | Scenes to cook. Without any: the project's `Build.Scenes` plus its `StartupScene` (Project Settings) |
 | `--out <dir>` | The cooked tree (default `.tmp/Cook`). It is replaced each time. Only an earlier cook (it has a `CookManifest.json`) or an empty directory is ever cleared |
 | `--pak <file.mpak>` | Also packs the tree into one archive (`Docs/VFS.md`); the game mounts it with `--pak` |
-| `--platform linux\|windows\|macos` | Target platform (default: this one). Picks the shader profile |
+| `--platform linux\|windows\|macos\|web` | Target platform (default: this one). Picks the shader profile; `web` (WebGL2) cooks GLSL ES 3.00 and ships no compute stage |
 | `--game <exe>` | The game build to record scenes with. Default: the newest tools game build (Debug or Release) next to this editor build (`.build/Game_<platform>_<config>/Game_EntryPoint_x64`, or the `Player` there for a C#-only project). A failed recording quotes the game's last output lines |
 | `--no-record` | Skip recording: a static cook only |
 | `--deps <file>` (repeatable) | Extra `--record-deps` recordings to ship (a playthrough, a test run) |
@@ -73,7 +73,8 @@ the old `BuildAssets` / `-CompileAssets`, which only loaded textures and shaders
 |---|---|
 | Textures (`png`, `jpg`, `jpeg`, `tga`) | `<path>.dds` |
 | Models (`fbx`, `obj`) | `<path>.assbin` (+ `<path>.vertexcache` when there is one) |
-| Shader stages (`vert`, `frag`, `comp`) | `<path>.<profile>.bin` for the target: `spirv` on Linux (Vulkan is forced), `dx11` on Windows, `metal` on macOS |
+| Shader stages (`vert`, `frag`, `comp`) | `<path>.<profile>.bin` for the target: `spirv` on Linux (Vulkan is forced), `dx11` on Windows, `metal` on macOS, `essl` on the web (GLSL ES 3.00, `shaderc --platform asm.js -p 300_es`). The web ships no `comp` stage (`Cook::ShipsShaderStage`): WebGL2 has no compute, so the renderer runs its non-compute fallbacks, and the registry's `EngineShaderStages` lists only the graphics stages. Web stages compile with the defines `Cook::ShaderDefines` gives (`MAX_BONES` at the "Web" hardware profile's `ShaderLimits.MaxSkinBones`, so `Skinning.sh`'s bone palette fits WebGL2's 256 vertex uniform vectors); `ShaderCompiler::Request::Defines` passes them to shaderc as `--define` |
+| Textures for the web (`--platform web`) | The same `<path>.dds` name, but a twin whose format bgfx's WebGL2 backend would decode on the CPU (BC4, BC5), swizzle (BGRA8), emulate (16-bit unorm) or reject (BC6H, BC7) is cooked again into `.tmp/CookWeb/<path>.dds` in the format `Moonlight::WebTextures::FallbackFormat` names (BC4 → R8, BC5 → RG8 with the normal-map renormalization kept, 16-bit unorm and BC6H → half float, anything else → RGBA8) and ships under the twin's name; redone when the twin is newer. BC1-BC3, 8-bit R/RG/RGB/RGBA and float formats ship as they are. The web cook then checks every shipped `.dds` (sprite atlases included) and fails on a format WebGL2 doesn't take as is |
 | Sprite images a `.spriteatlas` packs (see below) | packed into `<atlas>.spriteatlas.png.dds` + `.spritesheet`; the sources stay home |
 | Everything else (scenes, prefabs, sounds, fonts, navmeshes, UI documents, config, render textures: a `.rendertexture` is its own runtime form) | as is |
 | Never | `.meta`, shader build inputs (`.sh`, `.var`, `.sc`, depfiles), scripts and projects (`.cs`, `.csproj`, `.sln`; scripts ship compiled next to the executable), editor documents (`.shadergraph`, `.edscript`, `.md`), `Assets/Havana/`, `Assets/Icons/`, `imgui.cfg`, `.tmp/` |
@@ -148,6 +149,11 @@ Source trees never see the map, so editing keeps using the sources.
 - **The renderer prefetches the registry's engine shader stages** instead of scanning the
   shader source folder.
 - **Model textures resolve from the recorded answers only.**
+- **No compute stage, no compute**: when the registry's engine shader stages hold no `.comp`
+  (a web cook), `CookedAssets::ShipsComputeShaders` is false and `Moonlight::IsComputeAvailable`
+  with it, so the renderer never creates its compute users (GPU clusters, culling, particles,
+  environment filtering) and runs the non-compute fallbacks even on a GPU with compute. The log
+  says `Compute shaders: not in this cook`.
 
 Scripts load from the executable's directory as always. The script build copies
 `ScriptCore.runtimeconfig.json` there too, so a cooked tree runs scripts without the source tree.
@@ -161,6 +167,43 @@ its monitors are also checked region by region
 Lighting and Playground cooked captures were byte-identical to the source-tree ones. Lighting
 cooks to 82 files (71 MiB: five textures, 70 engine shaders, config, a font, the ICU data) with
 no `.png`, `.fbx` or `.meta` among them.
+
+## A web cook on the desktop (WebAssembly M0)
+
+The "Web cook, Lean Player" step of `RunChecks.sh` (WEB-27, ME-466) runs a web cook with every
+constraint of the browser build that a native Linux run can have, all at once:
+
+```bash
+Engine/Tools/Headless.sh ./.build/Editor_Debug/Havana --project <copy> --cook --platform web \
+    --scene Assets/Scenes/Main.lvl --out <dir>/cook --pak <dir>/Web.mpak --game .build/Game_linux_Debug/Player
+# <dir>/run holds only the .glsl.bin twin of every .essl.bin the cook shipped (see below).
+(cd <dir>/run && .../.build/Game_linux_Lean/Player --pak <dir>/Web.mpak --renderer gl \
+    --hardware-profile Web --enforce-profile --no-threads --callback-loop --record-deps <dir>/reads.json ...)
+Engine/Tools/CheckWebCookReads.py --cook <dir>/cook --reads <dir>/reads.json
+```
+
+**On** in that run: the content is the web cook, served from its pak (GLSL ES stages built with the
+Web profile's defines, no compute stage, WebGL2 texture formats); the Lean Player (no scripting,
+audio, sockets, HTTP, child processes or ImGui, assbin-only Assimp); bgfx's OpenGL backend; the
+Web hardware profile enforced (compute off, WebGL2's texture size); no engine thread
+(`--no-threads`); frames driven by the host-callback loop (`--callback-loop`, `AppHost`).
+
+**Not on**: the shader binaries. A desktop OpenGL context loads GLSL (`.glsl.bin`), not the ESSL the
+cook ships (`.essl.bin`), and the engine's bgfx has no OpenGL ES backend on the desktop. So the run's
+working directory holds the GLSL twin of each shipped stage (from the project, then the engine) and
+nothing else, beside the mounted pak. `Tools/CheckWebCookReads.py` then fails on any read the cook
+didn't ship and on any GLSL stage the run loaded without its `.essl.bin` in the cook. The GLSL
+twins are built without the Web profile's defines (the skinning palette stays 128 bones), and
+nothing checks WebGL2's own limits, Emscripten or a browser.
+
+**State of M0** (2026-12-09): `Samples/StaticScene` (the engine root) and MitchGame's `Look_PS1`
+(a game root, or a copy of what it needs) pass this step against their Vulkan references. Proven
+natively: the web cook's content set is complete for these scenes (every read came from the pak),
+every graphics stage they load has a shipped ESSL binary, compute is never needed, and the Lean,
+single-threaded, host-paced runtime draws them on OpenGL within tolerance. Only a browser can
+prove the rest: that the ESSL binaries compile and draw on WebGL2, that its format and limit
+tables accept the textures and render targets, that the wasm32 build links and runs, and that the
+frame callback is fast enough (M1).
 
 ## Not yet
 

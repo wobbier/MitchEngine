@@ -1,7 +1,12 @@
 #!/usr/bin/env bash
 # Everything that guards the engine, in one go (Linux, from the project root, inside the dev shell):
 #   1. builds the editor, the game and the unit tests (debug);
-#   2. runs the unit tests;
+#   2. runs the unit tests, then again with --no-threads, plus two showcases in the game with
+#      --no-threads (the "No threads" step); then builds the Lean flavor's Player and unit tests,
+#      runs those tests and compares Samples/StaticScene in the Lean Player (the "Lean build" step);
+#      then compares it again on OpenGL with a "Compute": false profile (the "OpenGL, no compute" step);
+#      then cooks it for the web and compares the Lean Player on that pak with every web constraint
+#      it can run natively (the "Web cook, Lean Player" step; Look_PS1 too in a game checkout);
 #   3. runs every editor regression script (Tools/RunEditorFlows.py);
 #   4. compares the showcase scenes with their reference screenshots (Tools/ScreenshotRegression.py);
 #   5. cooks three showcases (Havana --cook: Lighting, Playground and RenderTexture's camera feeds)
@@ -67,9 +72,247 @@ else
     tail -3 .tmp/RunChecks.tests.log | head -2
 fi
 
+# No threads (ME-447..ME-450, the WebAssembly epic's single-threaded base): the whole unit-test
+# suite again with --no-threads (it fails if an engine thread starts: ME_PROFILE_THREAD reports it),
+# then two showcases in the game with --no-threads against their references, with no
+# "No threads: thread ... started" error in their logs.
+step "No threads"
+if ! ./.build/Game_linux_Debug/MitchEngine_Tests --no-threads > .tmp/RunChecks.nothreads.log 2>&1 \
+        || ! grep -q "engine threads started 0" .tmp/RunChecks.nothreads.log; then
+    grep -E "ERROR|FAILED|Status|no-threads" .tmp/RunChecks.nothreads.log | head -30
+    failed+=("no threads: unit tests")
+else
+    grep -E "\[no-threads\]|Status" .tmp/RunChecks.nothreads.log | head -3
+fi
+no_thread_scenes=()
+for scene in Assets/Scenes/Showcase/Playground.lvl Assets/Scenes/Showcase/Look_PS1.lvl; do
+    [[ -f $scene && -f Assets/Scenes/Showcase/Reference/$(basename "${scene%.lvl}").png ]] && no_thread_scenes+=("$scene")
+done
+if [[ ${#no_thread_scenes[@]} -gt 0 ]]; then
+    rm -rf .tmp/ScreenshotRegression/NoThreads
+    if ! python3 "$here/ScreenshotRegression.py" --game .build/Game_linux_Debug/Game_EntryPoint_x64 --reference Assets/Scenes/Showcase/Reference \
+            --wrapper "$here/Headless.sh" --out .tmp/ScreenshotRegression/NoThreads --game-args=--no-threads "${no_thread_scenes[@]}"; then
+        failed+=("no threads: screenshots")
+    elif grep -l "No threads: thread" .tmp/ScreenshotRegression/NoThreads/*.log > /dev/null 2>&1; then
+        grep -h "No threads: thread" .tmp/ScreenshotRegression/NoThreads/*.log | sort -u | head -10
+        failed+=("no threads: a thread started")
+    fi
+fi
+
+# Lean build (WEB-7, ME-446): the Lean flavor (Retail without scripting, audio, sockets, HTTP, child
+# processes or ImGui: the native twin of the browser build) builds its Player and unit tests, the
+# tests pass, and the engine's scriptless sample (Samples/StaticScene, WEB-3) matches its reference
+# in the Lean Player, also with --no-threads and with --callback-loop. The Lean Player has no shaderc,
+# so the engine shaders whose binaries are missing or older than their source are compiled first
+# (Tools/BuildShaders.sh --changed; shaderc runs without NIX_CC). The Debug Player captures the sample
+# first: the reference was taken with it. In a game checkout that has them, the scriptless showcases
+# Look_PS1 and Physics2D get the same Debug-then-Lean pair against the game's references. Each run
+# gets a fresh copy of the sample in .tmp/StaticScene (a run writes .tmp/ and logs into its project).
+# Runs from an engine checkout and from a game's root alike.
+step "Lean build"
+lean_solution="$(bash "$here/SolutionName.sh")"
+lean_built=1
+if [[ $build -eq 1 ]]; then
+    for target in Player MitchEngine_Tests; do
+        if ! make -f "$lean_solution.make" $target config=game_linux_lean -j"$(nproc)" > ".tmp/RunChecks.lean-build.log" 2>&1; then
+            grep -E "error" ".tmp/RunChecks.lean-build.log" | head -20
+            failed+=("lean build: $target")
+            lean_built=0
+        fi
+    done
+fi
+if [[ $lean_built == 1 ]]; then
+    if ! ./.build/Game_linux_Lean/MitchEngine_Tests > .tmp/RunChecks.lean-tests.log 2>&1; then
+        grep -E "ERROR|FAILED|Status" .tmp/RunChecks.lean-tests.log | head -30
+        failed+=("lean unit tests")
+    else
+        tail -3 .tmp/RunChecks.lean-tests.log | head -2
+    fi
+    if ! env -u NIX_CC bash "$here/BuildShaders.sh" --changed > .tmp/RunChecks.lean-shaders.log 2>&1; then
+        grep -A5 "FAILED" .tmp/RunChecks.lean-shaders.log | head -20
+        failed+=("lean build: shaders")
+    fi
+    static_sample="$here/../Samples/StaticScene"
+    static_reference="$here/../Tests/Samples/StaticScene/Reference"
+    # name : player : extra arguments
+    for run in "Debug:.build/Game_linux_Debug/Player:" "Lean:.build/Game_linux_Lean/Player:" \
+               "LeanNoThreads:.build/Game_linux_Lean/Player:--no-threads" "LeanCallbackLoop:.build/Game_linux_Lean/Player:--callback-loop"; do
+        IFS=: read -r name player run_args <<< "$run"
+        rm -rf .tmp/StaticScene && cp -a "$static_sample" .tmp/StaticScene
+        out=".tmp/ScreenshotRegression/StaticScene$name"
+        rm -rf "$out"
+        echo "StaticScene, $name:"
+        if ! python3 "$here/ScreenshotRegression.py" --game "$player" --reference "$static_reference" --wrapper "$here/Headless.sh" \
+                --out "$out" --cwd .tmp/StaticScene --frames 120 --game-args="$run_args" Assets/Scenes/Main.lvl; then
+            failed+=("lean build: StaticScene ($name)")
+        elif grep -q "No threads: thread" "$out/Main.log"; then
+            grep -h "No threads: thread" "$out/Main.log" | sort -u | head -10
+            failed+=("lean build: StaticScene ($name): a thread started")
+        fi
+    done
+    rm -rf .tmp/StaticScene
+    lean_showcases=()
+    for scene in Assets/Scenes/Showcase/Look_PS1.lvl Assets/Scenes/Showcase/Physics2D.lvl; do
+        [[ -f $scene && -f Assets/Scenes/Showcase/Reference/$(basename "${scene%.lvl}").png ]] && lean_showcases+=("$scene")
+    done
+    if [[ ${#lean_showcases[@]} -gt 0 ]]; then
+        for player in Debug Lean; do
+            if ! python3 "$here/ScreenshotRegression.py" --game ".build/Game_linux_$player/Player" --reference Assets/Scenes/Showcase/Reference \
+                    --wrapper "$here/Headless.sh" --out ".tmp/ScreenshotRegression/LeanShowcases$player" "${lean_showcases[@]}"; then
+                failed+=("lean build: showcases ($player Player)")
+            fi
+        done
+    fi
+fi
+
+# OpenGL, no compute (WEB-20, ME-459): the browser build draws through bgfx's GL backend (WebGL2)
+# and has no compute shaders, so this is its renderer path on the desktop: --renderer gl (Mesa's
+# llvmpipe under Headless.sh) with the "Web" hardware profile enforced (WEB-21, ME-460: compute
+# off, WebGL2's texture size and the Xbox 360's budgets). The engine's
+# scriptless sample runs in the Debug Player (which also exports any missing GLSL shader binaries)
+# and then in the Lean Player with --no-threads, against the same reference as the Vulkan runs; in
+# a game checkout that has them, Look_PS1, Physics2D and Lighting run in the Debug Player against
+# the game's references. Each log must show OpenGL, the enforced profile, the compute cap off, and
+# no "compute dispatches ... although the caps turn compute off" error (HardwareBudget's check).
+step "OpenGL, no compute"
+gl_profile="Web"
+gl_args="--renderer gl --hardware-profile '$gl_profile' --enforce-profile"
+gl_logs_ok() {
+    local log bad=0
+    for log in "$@"; do
+        if ! grep -q "GPU: .*(OpenGL" "$log" || ! grep -qF "Hardware profile: $gl_profile (enforced)" "$log" \
+                || ! grep -qF "Hardware caps: compute off" "$log"; then
+            echo "FAIL  $log: not an OpenGL run with the $gl_profile profile enforced and compute off"
+            bad=1
+        elif grep -q "compute dispatches in a frame although the caps turn compute off" "$log"; then
+            grep -h "compute dispatches in a frame" "$log" | head -1
+            bad=1
+        fi
+    done
+    return $bad
+}
+gl_sample="$here/../Samples/StaticScene"
+gl_reference="$here/../Tests/Samples/StaticScene/Reference"
+gl_runs=( "Debug:.build/Game_linux_Debug/Player:" )
+[[ ${lean_built:-0} == 1 ]] && gl_runs+=( "LeanNoThreads:.build/Game_linux_Lean/Player:--no-threads" )
+for run in "${gl_runs[@]}"; do
+    IFS=: read -r name player run_args <<< "$run"
+    rm -rf .tmp/StaticScene && cp -a "$gl_sample" .tmp/StaticScene
+    out=".tmp/ScreenshotRegression/OpenGLStaticScene$name"
+    rm -rf "$out"
+    echo "StaticScene, OpenGL, $name:"
+    if ! python3 "$here/ScreenshotRegression.py" --game "$player" --reference "$gl_reference" --wrapper "$here/Headless.sh" \
+            --out "$out" --cwd .tmp/StaticScene --frames 120 --game-args="$gl_args $run_args" Assets/Scenes/Main.lvl; then
+        failed+=("opengl: StaticScene ($name)")
+    elif ! gl_logs_ok "$out/Main.log"; then
+        failed+=("opengl: StaticScene ($name): compute")
+    fi
+done
+rm -rf .tmp/StaticScene
+gl_showcases=()
+for scene in Assets/Scenes/Showcase/Look_PS1.lvl Assets/Scenes/Showcase/Physics2D.lvl Assets/Scenes/Showcase/Lighting.lvl; do
+    [[ -f $scene && -f Assets/Scenes/Showcase/Reference/$(basename "${scene%.lvl}").png ]] && gl_showcases+=("$scene")
+done
+if [[ ${#gl_showcases[@]} -gt 0 ]]; then
+    out=".tmp/ScreenshotRegression/OpenGLShowcases"
+    rm -rf "$out"
+    if ! python3 "$here/ScreenshotRegression.py" --game .build/Game_linux_Debug/Player --reference Assets/Scenes/Showcase/Reference \
+            --wrapper "$here/Headless.sh" --out "$out" --game-args="$gl_args" "${gl_showcases[@]}"; then
+        failed+=("opengl: showcases")
+    elif ! gl_logs_ok "$out"/*.log; then
+        failed+=("opengl: showcases: compute")
+    fi
+fi
+
+# Web cook, Lean Player (WEB-27, ME-466: the exit step of the WebAssembly epic's M0, every native
+# web constraint at once): a web cook (Havana --cook --platform web: GLSL ES 3.00 stages, no compute
+# stage, WebGL2 texture formats) is served from its pak to the Lean Player (no scripting, audio,
+# sockets, HTTP, processes or ImGui; assbin-only Assimp) on OpenGL with the Web profile enforced,
+# --no-threads and --callback-loop. Not native: a desktop GL context loads GLSL (.glsl.bin), not
+# the cook's ESSL (.essl.bin), so the run's folder holds the GLSL twins of the shipped stages and
+# nothing else, beside the mounted pak; Tools/CheckWebCookReads.py then fails on any read the cook
+# didn't ship and on any GLSL stage without its .essl.bin. ESSL itself, WebGL2's limits and the
+# browser are for M1. StaticScene always; Look_PS1 in a game checkout that has it and its reference.
+step "Web cook, Lean Player"
+web_runs=( "StaticScene:$here/../Samples/StaticScene:Assets/Scenes/Main.lvl:$here/../Tests/Samples/StaticScene/Reference:120" )
+if [[ -f Assets/Scenes/Showcase/Look_PS1.lvl && -f Assets/Scenes/Showcase/Reference/Look_PS1.png ]]; then
+    web_runs+=( "Look_PS1:.:Assets/Scenes/Showcase/Look_PS1.lvl:Assets/Scenes/Showcase/Reference:480" )
+else
+    echo "Look_PS1: skipped (not a game checkout with Assets/Scenes/Showcase/Look_PS1.lvl and its reference)"
+fi
+if [[ ${lean_built:-0} != 1 ]]; then
+    failed+=("web cook: no Lean Player")
+else
+    echo "On: a web cook served from its pak (ESSL stages, no compute stage, web textures), the Lean Player, OpenGL, the Web profile enforced (compute off), --no-threads, --callback-loop"
+    echo "Not on: the ESSL binaries themselves (GLSL twins stand in), WebGL2's own limits, Emscripten, a browser"
+    for run in "${web_runs[@]}"; do
+        IFS=: read -r name project scene reference frames <<< "$run"
+        dir="$PWD/.tmp/WebCook/$name"
+        rm -rf "$dir" && mkdir -p "$dir/run"
+        project_args=()
+        if [[ $project != . ]]; then
+            cp -a "$project" "$dir/project"
+            project_args=(--project "$dir/project")
+            project="$dir/project"
+        fi
+        echo "$name:"
+        if ! "$here/Headless.sh" ./.build/Editor_Debug/Havana "${project_args[@]}" --cook --platform web --scene "$scene" --out "$dir/cook" --pak "$dir/Web.mpak" \
+                --game "$PWD/.build/Game_linux_Debug/Player" > "$dir/cook.log" 2>&1; then
+            grep -E "Cook|Error" "$dir/cook.log" | tail -10
+            failed+=("web cook: $name: cook")
+            continue
+        fi
+        grep -E "Cook finished" "$dir/cook.log"
+        twins_ok=1
+        while IFS= read -r -d '' web_binary; do
+            twin="${web_binary#"$dir/cook/"}"
+            twin="${twin%.essl.bin}.glsl.bin"
+            source_binary=""
+            for root in "$project" "$here/.."; do
+                [[ -f "$root/$twin" ]] && { source_binary="$root/$twin"; break; }
+            done
+            if [[ -z $source_binary ]]; then
+                echo "FAIL  no GLSL binary for $twin"
+                twins_ok=0
+                continue
+            fi
+            mkdir -p "$(dirname "$dir/run/$twin")" && cp "$source_binary" "$dir/run/$twin"
+        done < <(find "$dir/cook" -name '*.essl.bin' -print0)
+        if [[ $twins_ok != 1 ]]; then
+            failed+=("web cook: $name: GLSL twins")
+            continue
+        fi
+        out=".tmp/ScreenshotRegression/WebCook$name"
+        rm -rf "$out"
+        if ! python3 "$here/ScreenshotRegression.py" --game .build/Game_linux_Lean/Player --reference "$reference" --wrapper "$here/Headless.sh" \
+                --out "$out" --cwd "$dir/run" --frames "$frames" \
+                --game-args="--pak '$dir/Web.mpak' $gl_args --no-threads --callback-loop --record-deps '$dir/reads.json'" "$scene"; then
+            failed+=("web cook: $name")
+            continue
+        fi
+        log="$out/$(basename "${scene%.lvl}").log"
+        if ! gl_logs_ok "$log"; then
+            failed+=("web cook: $name: compute")
+        elif ! grep -qF "Cooked build (web)" "$log" || ! grep -qF "Threads: main 1 only" "$log" || ! grep -qF "AppHost: the host drives the frames" "$log"; then
+            echo "FAIL  $log: not a web cook run with no threads through the callback loop"
+            failed+=("web cook: $name: constraints")
+        elif grep -E "No threads: thread|Failed to load resource|Shader binary is missing" "$log" | head -5 | grep .; then
+            failed+=("web cook: $name: errors")
+        elif ! python3 "$here/CheckWebCookReads.py" --cook "$dir/cook" --reads "$dir/reads.json"; then
+            failed+=("web cook: $name: reads")
+        fi
+    done
+fi
+
 step "Runtime I/O lint"
 if ! python3 "$here/LintRuntimeIO.py"; then
     failed+=("runtime io lint")
+fi
+
+step "Platform branch lint"
+# WEB-15: platform #if chains in the listed files name their platforms and end in #error.
+if ! python3 "$here/LintPlatformBranches.py"; then
+    failed+=("platform branch lint")
 fi
 
 step "Source generator tests"

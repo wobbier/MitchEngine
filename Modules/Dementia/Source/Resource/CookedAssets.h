@@ -62,6 +62,14 @@ public:
     {
         return m_engineShaderStages;
     }
+    // False for a cook whose engine shader stages hold no compute stage (a web cook ships none,
+    // Cook::ShipsShaderStage): compute can't run on that content whatever the GPU supports, so
+    // the renderer takes its non-compute fallbacks. True for source trees and for registries
+    // that list no stages.
+    bool ShipsComputeShaders() const
+    {
+        return !IsCooked() || m_shipsComputeShaders;
+    }
     const std::string& GetPlatform() const
     {
         return m_platform;
@@ -84,5 +92,6 @@ private:
     std::unordered_map<std::string, std::unordered_map<std::string, std::string>> m_textureReferences;
     std::unordered_map<std::string, uint64_t> m_guids;
     std::vector<std::string> m_engineShaderStages;
+    bool m_shipsComputeShaders = true;
     std::unordered_map<std::string, AtlasSprite> m_atlasSprites;
 };

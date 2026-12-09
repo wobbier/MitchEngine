@@ -352,8 +352,9 @@ public:
     };
     FeatureCapSettings FeatureCaps;
 
-    // Compute shaders: the backend supports them (BGFX_CAPS_COMPUTE) and the renderer draws something.
-    bool IsComputeSupported() const { return !m_drawsNothing && ( bgfx::getCaps()->supported & BGFX_CAPS_COMPUTE ) != 0; }
+    // Compute shaders: the backend supports them (BGFX_CAPS_COMPUTE), the content ships them
+    // (Moonlight::IsComputeAvailable: a web cook has none) and the renderer draws something.
+    bool IsComputeSupported() const { return !m_drawsNothing && Moonlight::IsComputeAvailable(); }
     // Supported and not turned off by the Compute feature cap. Every compute user needs a non-compute
     // fallback for when this is false.
     bool IsComputeActive() const { return FeatureCaps.Compute && IsComputeSupported(); }

@@ -1,0 +1,7 @@
+{
+    "Product": {
+        "Name": "Static Scene",
+        "Org": "MitchEngine",
+        "StartupScene": "Assets/Scenes/Main.lvl"
+    }
+}

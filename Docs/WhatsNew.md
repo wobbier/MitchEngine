@@ -2,6 +2,39 @@
 
 > Shown by Help > What's New, and once by itself whenever this page changes (ED-3). Newest first.
 
+## December 2026: cooking for the web
+
+- `Havana --cook --platform web` cooks for the coming browser build (WebGL 2.0): shaders as GLSL ES 3.00 (`.essl.bin`), no compute shaders, and textures in formats WebGL 2.0 takes as they are (a BC4 mask ships as R8, a BC5 normal map as RG8; the cook fails on anything else WebGL can't use directly).
+- Every engine shader and shader graph target now also compiles for GLSL ES 3.00 in the unit tests, and the OpenGL ES renderer loads ES 3.00 shaders (it used 3.20).
+- The renderer logs a clear error at startup when the GPU can't render to half-float targets, which every camera needs.
+- A web cook runs on the desktop: the Player on its pak takes the non-compute paths on its own (the cook has no compute shaders), and a cook no longer ships the engine's editor cache. RunChecks runs the Lean Player on a web cook with OpenGL, the Web profile, no threads and the host-driven loop all at once.
+
+## December 2026: a Web hardware profile
+
+- A new built-in hardware profile, **Web**: a browser tab on WebGL 2.0, built from the Xbox 360's budgets with compute off, 2048 textures and a 2 GiB heap. Pick it in Project Settings > Hardware or with `--hardware-profile Web`; enforced, it previews the coming browser build's look on the desktop (`--renderer gl` too, for its renderer).
+- Profiles can carry `ShaderLimits`: samplers and uniform vectors per shader stage, draw buffers and the skinning bone palette. The Web profile sets WebGL 2.0's guaranteed minimums, and a unit test holds every engine shader and shader graph target to them.
+- When an enforced profile, quality preset or look turns compute off, the log says so, and a frame that still dispatches compute work logs an error.
+
+## December 2026: the window's placement is kept even if the game is killed
+
+- The game's window size, position, mode and display were saved only when it quit normally; a crash or a killed process lost them. They are now saved about a second after they stop changing, the way player settings already were (resizing a window writes once).
+- The developer console has `settings`: `settings set Audio.Music 0.5`, `settings Graphics.Quality`, `settings save`, `settings reset`.
+
+## December 2026: a no-threads mode
+
+- `--no-threads` runs the Player or a game with no thread of the engine's own: no job workers, background lane, resource loaders, render thread or file watcher. Everything runs on the main thread; assets still load over the next frames instead of all at once. It is slower, and it is how the coming browser build runs. `MitchEngine_Tests --no-threads` runs the unit tests that way, and `--job-workers 0` now means no job workers instead of one.
+
+## December 2026: reflections with the render thread, and shared executables keep their engine
+
+- Without compute shaders (the Xbox 360 hardware profile, or a GPU without compute), image-based lighting came out nearly black in game builds, where the render thread is on: metal lost its reflections and every surface its sky light. It now matches the single-threaded renderer.
+- A shared editor or Player from another checkout now runs its own engine even when the project has an `Engine/` submodule. Before, it used the submodule's shaders and `ScriptCore`, which at another commit were missing or built for other code (shader errors, a script bridge mismatch). The log says when a project's own `Engine/` is skipped; a project's own builds still use it.
+
+## December 2026: a lean game build
+
+- A new Linux game configuration, `config=game_linux_lean` (`.build/Game_linux_Lean/`): Retail's code without C# scripting, audio, sockets, HTTP or child processes, and without ImGui. It links no `libnethost`, `libfmod` or `libcurl`, and only the Assbin importer of Assimp, since it plays cooked models. It is the native twin of the coming WebAssembly build. What each build may use is now set on the build target (`HasScripting`, `HasAudio`, `HasSockets`, `HasHttp`, `HasProcesses`, `HasTools`, `HasImGui`, `HasModelImport`; `Docs/Build-System.md`); a missing SDK still turns its feature off as before, and the existing configurations build exactly as they did.
+- The lean build compiles no network sockets or child-process launching: `--server` and `--connect` stop the run with an error saying the build has no network sockets, and opening a file or folder from the game does nothing.
+- Retail and Profile builds on Linux now link the Assbin-only Assimp too (`Tools/BuildAssimp.sh --runtime`); they never imported source models.
+
 ## December 2026: light clusters built on the GPU
 
 - Where compute is available, each camera's clustered light lists are now built by three compute passes instead of on the CPU: the same lists in the same textures, so lighting looks exactly as before. In a concert venue with 42 lights and three cameras this takes the renderer's CPU time for the lists from about 0.7 ms a frame to 0.015 ms, for about 0.03 ms of GPU time a camera. `--no-gpu-light-clusters`, or GPU Light Clusters in RenderCore's inspector, builds them on the CPU as before; without compute the CPU build is used by itself. `--verify-gpu-light-clusters` compares the two builds while the game runs.

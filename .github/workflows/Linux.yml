@@ -117,6 +117,9 @@ jobs:
       - name: Runtime I/O lint
         run: python3 Engine/Tools/LintRuntimeIO.py
 
+      - name: Platform branch lint
+        run: python3 Engine/Tools/LintPlatformBranches.py
+
       - name: Install Nix
         uses: cachix/install-nix-action@v31
         with:
@@ -145,3 +148,32 @@ jobs:
         run: |
           bash Engine/Tools/NixEnv.sh dotnet build Engine/Modules/ScriptCore/Generators.Tests/MitchEngine.Generators.Tests.csproj --artifacts-path .tmp/DotNet/GeneratorTests -v quiet --nologo
           bash Engine/Tools/NixEnv.sh dotnet test .tmp/DotNet/GeneratorTests/bin/MitchEngine.Generators.Tests/debug/MitchEngine.Generators.Tests.dll --nologo
+
+      # WEB-7: the Lean flavor (Retail without scripting, audio, sockets, HTTP, child processes or
+      # ImGui; the native twin of the browser build), the same checks as RunChecks' "Lean build" step.
+      - name: Lean build
+        run: |
+          bash Engine/Tools/BuildProject.sh Player game_linux_lean
+          bash Engine/Tools/BuildProject.sh MitchEngine_Tests game_linux_lean
+          bash Engine/Tools/BuildProject.sh Player game_linux_debug
+
+      - name: Lean unit tests
+        run: bash Engine/Tools/NixEnv.sh ./.build/Game_linux_Lean/MitchEngine_Tests
+
+      # Samples/StaticScene against its reference. The Lean Player has no shaderc, so the engine
+      # shaders are compiled first (shaderc runs without NIX_CC). Then the Debug Player, which took
+      # the reference, and the Lean Player plain, with --no-threads and with --callback-loop, each on
+      # a fresh copy of the sample.
+      - name: Lean StaticScene screenshots
+        run: |
+          bash Engine/Tools/NixEnv.sh bash -c '
+            set -eo pipefail
+            env -u NIX_CC bash Engine/Tools/BuildShaders.sh --changed | tail -1
+            for run in "Debug:" "Lean:" "Lean:--no-threads" "Lean:--callback-loop"; do
+              config="${run%%:*}"; args="${run#*:}"
+              rm -rf .tmp/StaticScene && mkdir -p .tmp && cp -a Engine/Samples/StaticScene .tmp/StaticScene
+              python3 Engine/Tools/ScreenshotRegression.py --game ".build/Game_linux_$config/Player" \
+                --reference Engine/Tests/Samples/StaticScene/Reference --wrapper Engine/Tools/Headless.sh \
+                --out ".tmp/ScreenshotRegression/StaticScene$config${args//-/}" --cwd .tmp/StaticScene --frames 120 \
+                --game-args="$args" Assets/Scenes/Main.lvl
+            done'
