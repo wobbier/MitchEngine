@@ -1,4 +1,5 @@
 #include <doctest/doctest.h>
+#include "ShaderTestSupport.h"
 #include <algorithm>
 #include "ShaderGraph/Compiler.h"
 #include "ShaderGraph/Graph.h"
@@ -68,12 +69,14 @@ namespace
             {
                 continue;
             }
-            for( const Moonlight::ShaderCompiler::Profile& profile : Moonlight::ShaderCompiler::GetPortableProfiles() )
+            const Moonlight::ShaderCompiler::Stage stage = file.Kind == "vertex" ? Moonlight::ShaderCompiler::Stage::Vertex : Moonlight::ShaderCompiler::Stage::Fragment;
+            // Graph stages build for GLSL ES 3.00 (the web profile) too.
+            for( const Moonlight::ShaderCompiler::Profile& profile : Moonlight::ShaderCompiler::GetPortableProfiles( stage ) )
             {
                 Moonlight::ShaderCompiler::Request request;
                 request.SourcePath = ( directory / file.Name ).string();
                 request.OutputPath = request.SourcePath + "." + profile.Name + ".bin";
-                request.ShaderStage = file.Kind == "vertex" ? Moonlight::ShaderCompiler::Stage::Vertex : Moonlight::ShaderCompiler::Stage::Fragment;
+                request.ShaderStage = stage;
                 request.TargetProfile = profile;
                 // Fragment shaders pair with their vertex shader's varyings (Shadow.frag has its own).
                 const Moonlight::ShaderCompiler::Result result = Moonlight::ShaderCompiler::Compile( request );
@@ -483,10 +486,13 @@ TEST_CASE( "ShaderGraph: post-process scene mipmaps survive export and reload" )
     REQUIRE( result.Success );
     CHECK( result.Manifest.at( "SceneColorMips" ).get<bool>() );
     CHECK( result.Manifest.at( "SceneColorMipThresholdSlot" ).get<int>() == 1 );
-    CHECK( CompileWithShaderc( result, "SceneColorMips" ).empty() );
     CompileOptions preview;
     preview.Preview = true;
-    CHECK( CompileWithShaderc( Compile( loaded, preview ), "SceneColorMipsPreview" ).empty() );
+    if( !ShaderTestSupport::SkipWithoutShaderc() )
+    {
+        CHECK( CompileWithShaderc( result, "SceneColorMips" ).empty() );
+        CHECK( CompileWithShaderc( Compile( loaded, preview ), "SceneColorMipsPreview" ).empty() );
+    }
     loaded.Settings.SceneColorMipThreshold = "missing-property";
     CHECK_FALSE( Compile( loaded ).Success );
     // Loading an older document into an existing graph must clear the opt-in.
@@ -590,6 +596,10 @@ TEST_CASE( "ShaderGraph: shaderc errors map back to nodes" )
 
 TEST_CASE( "ShaderGraph: every node compiles with shaderc in every target" * doctest::timeout( 600 ) )
 {
+    if( ShaderTestSupport::SkipWithoutShaderc() )
+    {
+        return;
+    }
     for( const Target target : { Target::Lit, Target::Unlit, Target::Particle, Target::Decal, Target::PostProcess, Target::CustomLit } )
     {
         for( const Stage stage : { Stage::Fragment, Stage::Vertex } )
@@ -715,6 +725,10 @@ TEST_CASE( "shader compiler: the stage comes from the file extension" )
 
 TEST_CASE( "shader compiler: a compute shader compiles for every portable profile without a varying def" )
 {
+    if( ShaderTestSupport::SkipWithoutShaderc() )
+    {
+        return;
+    }
     const std::filesystem::path directory = std::filesystem::path( Path( ".tmp/ComputeShaderTests" ).FullPath );
     std::filesystem::remove_all( directory );
     std::filesystem::create_directories( directory );
@@ -750,6 +764,10 @@ TEST_CASE( "shader compiler: a compute shader compiles for every portable profil
 
 TEST_CASE( "shader compiler: the luminance histogram compute shaders compile for every portable profile" )
 {
+    if( ShaderTestSupport::SkipWithoutShaderc() )
+    {
+        return;
+    }
     const std::filesystem::path directory = std::filesystem::path( Path( ".tmp/HistogramShaderTests" ).FullPath );
     std::filesystem::remove_all( directory );
     std::filesystem::create_directories( directory );
@@ -779,6 +797,10 @@ TEST_CASE( "shader compiler: the luminance histogram compute shaders compile for
 
 TEST_CASE( "shader compiler: the environment probe filter compute shaders compile for every portable profile" )
 {
+    if( ShaderTestSupport::SkipWithoutShaderc() )
+    {
+        return;
+    }
     const std::filesystem::path directory = std::filesystem::path( Path( ".tmp/EnvFilterShaderTests" ).FullPath );
     std::filesystem::remove_all( directory );
     std::filesystem::create_directories( directory );
@@ -810,6 +832,10 @@ TEST_CASE( "shader compiler: the environment probe filter compute shaders compil
 // and the apply pass samples a 3D texture; both have to build everywhere the fragment march does.
 TEST_CASE( "shader compiler: the froxel fog shaders compile for every portable profile" )
 {
+    if( ShaderTestSupport::SkipWithoutShaderc() )
+    {
+        return;
+    }
     const std::filesystem::path directory = std::filesystem::path( Path( ".tmp/FroxelFogShaderTests" ).FullPath );
     std::filesystem::remove_all( directory );
     std::filesystem::create_directories( directory );
@@ -848,6 +874,10 @@ TEST_CASE( "shader compiler: the froxel fog shaders compile for every portable p
 // and the shaders whose bodies they now share have to build everywhere.
 TEST_CASE( "shader compiler: the froxel forward fog variants compile for every portable profile" )
 {
+    if( ShaderTestSupport::SkipWithoutShaderc() )
+    {
+        return;
+    }
     const std::filesystem::path directory = std::filesystem::path( Path( ".tmp/FroxelForwardShaderTests" ).FullPath );
     std::filesystem::remove_all( directory );
     std::filesystem::create_directories( directory );
@@ -880,6 +910,10 @@ TEST_CASE( "shader compiler: the froxel forward fog variants compile for every p
 // images and read through samplers).
 TEST_CASE( "shader compiler: the GPU culling shaders compile for every portable profile" )
 {
+    if( ShaderTestSupport::SkipWithoutShaderc() )
+    {
+        return;
+    }
     const std::filesystem::path directory = std::filesystem::path( Path( ".tmp/GpuCullShaderTests" ).FullPath );
     std::filesystem::remove_all( directory );
     std::filesystem::create_directories( directory );

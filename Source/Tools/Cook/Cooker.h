@@ -20,16 +20,18 @@ namespace Cook
     {
         Linux,
         Windows,
-        MacOS
+        MacOS,
+        // WebGL2 in a browser (never the host): GLSL ES 3.00 shaders and no compute stages.
+        Web
     };
 
     Platform HostPlatform();
-    // "linux", "windows", "macos".
+    // "linux", "windows", "macos", "web".
     std::string PlatformName( Platform InPlatform );
     bool ParsePlatform( const std::string& InName, Platform& OutPlatform );
 
     // The shader binaries a platform's renderer loads (Vulkan on Linux, D3D11 on Windows, Metal on
-    // macOS): shaderc's --platform and -p, and the "<stage>.<Binary>.bin" name.
+    // macOS, GLSL ES 3.00 on the web): shaderc's --platform and -p, and the "<stage>.<Binary>.bin" name.
     struct ShaderProfile
     {
         std::string CompilerPlatform;
@@ -37,6 +39,14 @@ namespace Cook
         std::string Binary;
     };
     ShaderProfile GetShaderProfile( Platform InPlatform );
+
+    // False for a compute stage (.comp) on a platform whose renderer has no compute (the web:
+    // WebGL2); the renderer uses its non-compute fallbacks there, so the stage doesn't ship.
+    bool ShipsShaderStage( const std::string& InStage, Platform InPlatform );
+
+    // Preprocessor defines every shader stage cooks with on InPlatform: on the web, MAX_BONES at the
+    // "Web" hardware profile's ShaderLimits.MaxSkinBones (Skinning.sh), when that profile sets it.
+    std::vector<std::string> ShaderDefines( Platform InPlatform );
 
     // How an asset ships, by its path.
     enum class AssetKind
@@ -49,8 +59,9 @@ namespace Cook
     };
     AssetKind Classify( const std::string& InLogicalPath );
 
-    // The files InAsset ships as on InPlatform (empty when stripped; a model's optional vertex
-    // cache is added by the cooker when it exists).
+    // The files InAsset ships as on InPlatform (empty when stripped or when the platform doesn't
+    // ship the stage, ShipsShaderStage; a model's optional vertex cache is added by the cooker when
+    // it exists).
     std::vector<std::string> ShippedFiles( const std::string& InAsset, Platform InPlatform );
 
     // The asset a recorded read belongs to: "X.png.dds" -> "X.png", "X.frag.spirv.bin" ->

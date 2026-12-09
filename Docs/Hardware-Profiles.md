@@ -2,11 +2,11 @@
 
 A project picks a **hardware profile**: a target machine such as "Xbox 360", "2004 PC", "Switch" or "Steam Deck". The profile sets a frame-time target, memory budgets, per-frame draw limits and the GPU features the target has. `HardwareBudget` measures every frame against it, and the editor shows the verdict. When the profile is **enforced**, the renderer turns off the features the target lacks and caps texture and shadow sizes, so the game shows the target's look. Profiles are JSON data.
 
-> Verified against engine commit 3f04199c plus the hardware profiles change, 2026-10-22; `MaxVolumetricSteps` against 94407e9d plus the concert lighting change, 2026-10-29; render texture draw counts against 89e036be plus the render texture change, 2026-10-29; `MaxVolumetricLightSamples` and `MaxFroxelRows` against 0998b34b plus the fog caps change, 2026-12-02.
+> Verified against engine commit 3f04199c plus the hardware profiles change, 2026-10-22; `MaxVolumetricSteps` against 94407e9d plus the concert lighting change, 2026-10-29; render texture draw counts against 89e036be plus the render texture change, 2026-10-29; `MaxVolumetricLightSamples` and `MaxFroxelRows` against 0998b34b plus the fog caps change, 2026-12-02; the Web profile, `ShaderLimits` and the compute-off dispatch check against 8f619e23 plus the WebAssembly M0 work, 2026-12-09.
 
 ## Overview
 
-- **Profiles** (`HardwareProfile`) come from the engine's `Assets/Config/HardwareProfiles.json` (four built-in targets), then from the project's `Assets/Config/HardwareProfiles.json`.
+- **Profiles** (`HardwareProfile`) come from the engine's `Assets/Config/HardwareProfiles.json` (five built-in targets: 2004 PC, Xbox 360, Switch, Steam Deck and Web), then from the project's `Assets/Config/HardwareProfiles.json`.
 - **The choice** is per project: `"HardwareProfile": { "Name", "Enforce" }` in `ProjectSettings.json`, edited in Project Settings > Hardware. `--hardware-profile "Name"` and `--enforce-profile` override it for one run; `--no-profile-enforcement` turns enforcement off whatever else asks for it. Every run logs the result (`Hardware profile: none`, `Hardware profile: Xbox 360 (enforced)`). Screenshot captures (`Tools/ScreenshotRegression.py`) pass `--no-profile-enforcement` unless their `--game-args` has `--enforce-profile`, and print each scene's profile, so a local `ProjectSettings.json` edit can't leak into references (ME-255); `--update` also warns while `Assets/Config` has uncommitted changes.
 - **Measurement** happens once a frame, right after `FrameStats::EndFrame` (`Docs/Architecture.md`). It reads `FrameStats`, which the renderer fills in `BGFXRenderer::GatherFrameStats`, plus process and FMOD memory a few times a second.
 - **Enforcement** writes `BGFXRenderer::FeatureCaps` and `Moonlight::Texture::SetMaxUploadSize`. The caps mask the renderer's settings and each camera's post-processing while frames render; they never change the authored settings. Lifting a cap brings the authored look back.
@@ -27,6 +27,8 @@ A project picks a **hardware profile**: a target machine such as "Xbox 360", "20
 | `Modules/Havana/Source/Widgets/SettingsWidgets.cpp` | Project Settings > Hardware |
 | `Modules/Havana/Source/Widgets/SceneViewWidget.cpp` | The verdict under the World View's and Game View's stats overlay |
 | `Tests/Source/HardwareBudgetTests.cpp` | Profile parsing, replace / `Extends`, line statuses and peaks, formatting, the enforced texture cap, mip-skipping uploads |
+| `Tests/Source/WebHardwareProfileTests.cpp` | The Web profile: what it takes from the Xbox 360, its caps and shader limits, enforcement turning compute off, `ShaderLimits` parsing and `Extends` (ME-460) |
+| `Tests/Source/ShaderLimitTests.cpp` | Every engine vertex and fragment stage and every shader graph target, built for GLSL ES 3.00, against the Web profile's `ShaderLimits` (ME-463) |
 | `Tests/Source/FogCapTests.cpp` | `MaxVolumetricLightSamples` and `MaxFroxelRows`: the cap functions, the shipped profile and preset values, profile and preset combined |
 
 ## How It Works
@@ -80,6 +82,27 @@ A line is **Near** at 90% of its limit and **Over** above it. `Peak` holds the h
 
 **Editor views are left out of the draw counts.** `RenderCameraView` points `m_counting` at the game or the editor tally by `CameraData::IsEditorView`, and `GatherFrameStats` reports the game tally when any game camera rendered. When none did, it reports the scene view's tally. Render texture cameras count into a third tally that is always added: their images serve both. Fullscreen, post-processing and UI passes are not counted.
 
+### The Web profile and shader limits (ME-460)
+
+`"Web"` is a browser tab on WebGL 2.0, the target of the WebAssembly build. It `Extends` the Xbox 360 (resolution 1280×720, draw, triangle, light, mesh, render-target and audio budgets, AO, bloom, DoF and environment lighting on, shadows capped at 1024) and changes:
+
+| Key | Value | Where it comes from |
+|-----|-------|---------------------|
+| `Caps.Compute` | false | WebGL 2.0 has no compute shaders |
+| `Caps.MaxTextureSize` | 2048 | OpenGL ES 3.0's minimum `MAX_TEXTURE_SIZE` (WebGL 2.0 guarantees the ES 3.0 minimums) |
+| `Caps.VolumetricFog` / `TemporalAA` | false | kept from the Xbox 360 |
+| `Caps.MaxVolumetricSteps` / `MaxVolumetricLightSamples` / `MaxFroxelRows` | 16 / 4 / 60 | the Medium quality preset's fog caps, for a project that extends Web and turns fog back on (froxel fog needs compute, so the march runs) |
+| `Caps.Instancing` | true | instanced arrays are core in ES 3.0 |
+| `ShaderLimits.MaxFragmentSamplers` / `MaxVertexSamplers` | 16 / 16 | ES 3.0 minimum `MAX_TEXTURE_IMAGE_UNITS` / `MAX_VERTEX_TEXTURE_IMAGE_UNITS`; ME-436 (WEB-S1) found `Standard.frag`, `StandardFroxel.frag` and `Foliage.frag` at exactly 16 |
+| `ShaderLimits.MaxVertexUniformVectors` / `MaxFragmentUniformVectors` | 256 / 224 | ES 3.0 minimum `MAX_VERTEX_UNIFORM_VECTORS` / `MAX_FRAGMENT_UNIFORM_VECTORS` |
+| `ShaderLimits.MaxColorAttachments` | 4 | ES 3.0 minimum `MAX_DRAW_BUFFERS` |
+| `ShaderLimits.MaxSkinBones` | 48 | a budget: 48 bones are 192 vectors, leaving 64 for a skinned stage's other uniforms (the most today is 29, a shader graph's `Skinned.vert`); the native 128 (`Skinning.sh`, `MeshData::kMaxBones`) is 512 vectors |
+| `TargetFps` | 60 | a budget: browsers call `requestAnimationFrame` at the display's rate |
+| `UnifiedMemory`, `RamMiB` | false, 2048 | the WebAssembly heap is apart from the GPU's memory; 2 GiB is Emscripten's default `MAXIMUM_MEMORY` (wasm32 addresses 4 GiB at most) |
+| `VramMiB`, `TextureMiB` | 512, 256 | budgets: a browser reports no GPU memory figure |
+
+`ShaderLimits` (`HardwareProfile::ShaderLimits`; 0 or missing = no limit) are per-stage resource limits of the target's graphics API. Nothing checks them while the game runs: `Tests/Source/ShaderLimitTests.cpp` builds every engine `.vert` and `.frag` and every shader graph target's stages for GLSL ES 3.00 (`ShaderCompiler::GetWebProfile`), reads each binary's uniform table (`ShaderTestSupport::ReadShaderBinary`), and fails when a stage has more samplers or uniform vectors than the Web profile allows, so the next sampler added to `Standard.frag` fails it. A uniform's vectors are bgfx's register count (a `mat4` is 4, an array is its count times that; scalars and short vectors take a whole vector each, which is at least what a driver packs). `u_bones` counts at `MaxSkinBones`: the skinned stages fit only once the web build compiles them with that palette (as of ME-463, 84 stages: at most 16 samplers, 202 vertex vectors with 48 bones, 131 fragment vectors; a Lit graph sampling all eight graph textures stays at 16 samplers, as graph textures take the material slots).
+
 ### Enforcement
 
 `HardwareBudget::ApplyCaps` runs when the profile, the enforce flag or the profile files change:
@@ -94,7 +117,7 @@ A line is **Near** at 90% of its limit and **Over** above it. `Peak` holds the h
   - `MaxRenderScale` (a float, 0 = no cap) caps every camera's `RenderScale`. Enforcing a profile also caps every camera's internal pixel count at the profile's `Resolution` (`MaxRenderPixels`), so a 4K window previews a 1280×800 target at 1280×800 internally, upscaled with the camera's filter. See Render scaling in `Docs/Rendering-Pipeline.md`.
   - `Instancing` off limits every instanced submit, opaque and shadow casters, to one instance per draw. The draw count rises the way it would on hardware without instancing, and every mesh keeps its shader. Particles stay batched.
   - `DepthPrepass` off (`"DepthPrepass": false` in a profile's or a quality preset's `Caps`) drops each camera's depth prepass view: opaque meshes draw once, testing and writing depth themselves, as they did before the prepass existed. It is the switch for a target where the prepass misrenders or costs more than it saves (see Depth prepass in `Docs/Rendering-Pipeline.md`). With it on, a prepassed mesh counts two draws against `MaxDrawCalls`.
-  - `Compute` off (`"Compute": false`; the 2004 PC and Xbox 360 profiles set it) makes `BGFXRenderer::IsComputeActive()` false, so every system with a compute path uses its non-compute fallback. It is also false whenever the backend lacks `BGFX_CAPS_COMPUTE` or the renderer draws nothing, whatever the cap says. See Compute shaders in `Docs/Materials-and-Shaders.md`.
+  - `Compute` off (`"Compute": false`; the 2004 PC and Xbox 360 profiles set it) makes `BGFXRenderer::IsComputeActive()` false, so every system with a compute path uses its non-compute fallback. It is also false whenever the backend lacks `BGFX_CAPS_COMPUTE` or the renderer draws nothing, whatever the cap says. See Compute shaders in `Docs/Materials-and-Shaders.md`. When the combined caps turn compute off, `ApplyCaps` logs `Hardware caps: compute off (the non-compute fallbacks run)` (and `compute on` when it comes back), and from the third frame after that `HardwareBudget::Update` reads bgfx's `numCompute`: a frame that still dispatched logs one error, `Hardware caps: N compute dispatches in a frame although the caps turn compute off` (ME-459). RunChecks' "OpenGL, no compute" step fails on it (`Docs/Projects.md`).
 - **Textures** (`Texture::SetMaxUploadSize`): `FinishAsyncLoad` uploads a single-layer mipped 2D texture from its first mip that fits the cap. `mWidth` / `mHeight` report that size, so decals sample with the right texel size. Changing the cap reloads every cached file texture that has a compiled `.dds`.
 
 **The project look's caps** (`LookPresets`, `Docs/Look-Presets.md`) are a third layer, set with `SetLookCaps` and combined the same way (the Lite pipeline lives there).
@@ -142,7 +165,7 @@ Without enforcement the Hardware tab still reports what exceeds the target: came
 - **The texture cap needs mips.** A texture without mips, an array, a cube map or a 3D texture uploads at full size. Textures already loaded keep their size until the cap changes (which reloads them).
 - **Reloading textures hitches.** Changing the texture cap reloads every cached texture synchronously on the main thread.
 - **Game camera visibility in the editor.** Draw counts follow the game cameras that rendered this frame. When the Game view is hidden they follow the scene view, which can differ from the game camera.
-- **Not covered:** shader model and MRT limits (bgfx's shader profiles are per backend), shadow cascade count (fixed at four), the number of lights (reported, not enforced), and backbuffer MSAA (it doesn't affect scene targets; `Docs/Rendering-Pipeline.md`).
+- **Not covered:** shader model and MRT limits at run time (bgfx's shader profiles are per backend; `ShaderLimits` is checked by a unit test, not while the game runs), shadow cascade count (fixed at four), the number of lights (reported, not enforced), and backbuffer MSAA (it doesn't affect scene targets; `Docs/Rendering-Pipeline.md`).
 
 ### Edscript checks
 

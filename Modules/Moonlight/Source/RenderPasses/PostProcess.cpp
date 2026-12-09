@@ -47,8 +47,10 @@ namespace Moonlight
 
         bgfx::TextureHandle MakeSolid( float InValue )
         {
-            const float rgba[4] = { InValue, InValue, InValue, 1.f };
-            return bgfx::createTexture2D( 1, 1, false, 1, bgfx::TextureFormat::RGBA32F, BGFX_SAMPLER_NONE, bgfx::copy( rgba, sizeof( rgba ) ) );
+            // RGBA16F (0 and 1 are exact): passes bind it with linear sampling, which WebGL2 gives
+            // 32-bit float textures only with OES_texture_float_linear.
+            const uint16_t half[4] = { bx::halfFromFloat( InValue ), bx::halfFromFloat( InValue ), bx::halfFromFloat( InValue ), bx::halfFromFloat( 1.f ) };
+            return bgfx::createTexture2D( 1, 1, false, 1, bgfx::TextureFormat::RGBA16F, BGFX_SAMPLER_NONE, bgfx::copy( half, sizeof( half ) ) );
         }
     }
 

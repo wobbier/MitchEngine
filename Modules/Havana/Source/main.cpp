@@ -116,7 +116,7 @@ static int CookProject()
     const std::string platform = CommandLine::GetString( "--platform", Cook::PlatformName( Cook::HostPlatform() ) );
     if( !Cook::ParsePlatform( platform, request.TargetPlatform ) )
     {
-        CLog::Log( CLog::LogType::Error, "Cook: unknown platform '" + platform + "' (linux, windows, macos)" );
+        CLog::Log( CLog::LogType::Error, "Cook: unknown platform '" + platform + "' (linux, windows, macos, web)" );
         return 2;
     }
     if( !CommandLine::Has( "--no-record" ) )

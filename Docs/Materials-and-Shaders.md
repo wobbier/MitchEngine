@@ -4,7 +4,7 @@ Materials are code-defined `Material` subclasses (a `Resource` specialization) r
 
 Shaders are bgfx `.vert`/`.frag` (and `.comp` compute) sources compiled to per-backend binaries by `shaderc`, either in batch (`Tools/BuildShaders.sh`) or on demand by the resource-metadata cook. In tools builds they **hot reload**: editing a shader, a shared `.sh` include or a `.var` file recompiles it and swaps the program in place. This doc covers the material contract, the instancing batch key, the shader pipeline, compute shaders and how to add a material.
 
-> Verified against engine commit 1fa55311, 2026-10-09 (overhaul Wave 3); shader loading and the program registry against 488b07f1 plus the non-blocking shaders change, 2026-10-16; `Offset` and render texture inputs against 89e036be plus the render texture change, 2026-10-29; per-instance data in `Standard.vert` against 78e47156 plus that change (ME-365), 2026-11-12; compute shaders against 367830e4 plus the compute plumbing change, 2026-11-14, and against ff71f21c plus the GPU particles change (the first dispatch), 2026-11-14; the GPU culling patterns against a4d109f1 plus the ME-389 change, 2026-11-15.
+> Verified against engine commit 1fa55311, 2026-10-09 (overhaul Wave 3); shader loading and the program registry against 488b07f1 plus the non-blocking shaders change, 2026-10-16; `Offset` and render texture inputs against 89e036be plus the render texture change, 2026-10-29; per-instance data in `Standard.vert` against 78e47156 plus that change (ME-365), 2026-11-12; compute shaders against 367830e4 plus the compute plumbing change, 2026-11-14, and against ff71f21c plus the GPU particles change (the first dispatch), 2026-11-14; the GPU culling patterns against a4d109f1 plus the ME-389 change, 2026-11-15; the portable and web (GLSL ES 3.00) profiles against 8f619e23 plus the staged overhaul work and the WEB-22 change (ME-461), 2026-12-09.
 
 ## Overview
 
@@ -170,7 +170,7 @@ flowchart LR
   - `AcquireProgram( vert, frag, ShaderLoad::Async )` never blocks. It hands back a `ProgramRef` that stays invalid until both shaders have loaded; finishing a shader builds the programs waiting for it. Materials (`Material::LoadShader`, the skinned variant of `StandardMaterial`) load this way, and `RenderCore` skips a mesh, as the renderer skips the sky, until `ShaderCommand::IsLoaded()`. The engine's own shaders are loaded by then, so only shaders a game adds take a frame or more.
 - **Cook**: `Export` runs the platform's `shaderc` with absolute paths. Linux uses `Engine/Tools/RunShaderCompiler.sh` so vendored binaries can run with the current Nix loader. It uses `Tools/linux/shaderc`, which ships with the prebuilt bgfx libraries; an old compiler under `ThirdParty/bgfx/.build` must not override it:
   - `-i Engine/Assets/Shaders` so engine includes resolve;
-  - the profile picked from the running renderer (`spirv` / `430` / `s_5_0` / `metal` / `320_es`);
+  - the profile picked from the running renderer (`spirv` / `430` / `s_5_0` / `metal` / `300_es`; GLSL ES 3.00 is what WebGL2 and every GLES 3 device run);
   - always a `--depends` depfile;
   - `--varyingdef Foo.var` for vertex and fragment stages, nothing for a compute stage.
 
@@ -184,6 +184,7 @@ flowchart LR
 
   Programs created with raw `LoadProgram` (the UI composite and RmlUi document shaders) don't reload.
 - **Metas**: a shader's `.meta` lives next to its source (engine shader metas are committed in the engine repo). A missing `.meta` makes the editor cook that shader at startup.
+- **Portable profiles** (`ShaderCompiler::GetPortableProfiles`): what shaderc can produce on this OS for every stage (SPIR-V, GLSL 430, Metal, and D3D on Windows). `GetPortableProfiles( Stage )` adds the web profile (`GetWebProfile`: `--platform asm.js -p 300_es`) for vertex and fragment stages; compute stages never get it, because GLSL ES 3.00 (and WebGL2) has no compute and each compute pass has a non-compute fallback. The shader graph tests compile every generated stage for these profiles, and `Tests/Source/EsslShaderStageTests.cpp` compiles every `.vert` and `.frag` under `Assets/Shaders` for GLSL ES 3.00 (84 of 84 build, 2026-12-09). A stage that cannot be ES 3.00 goes in that test's `EsslExclusions` map with the reason; the test fails on a failing stage that is not listed and on a listed stage that builds or no longer exists. shaderc does not validate the ESSL it emits: WEB-S1 (ME-436) checked every stage's output with `glslangValidator` once by hand; the unit test only runs shaderc.
 - **Batch**: `Tools/BuildShaders.sh [filter]` compiles SPIR-V and GLSL 430 for every engine shader (`.vert`, `.frag` and `.comp`; a compute shader needs no `.var`) (or those whose path contains the filter) and refreshes shadow copies under the game's `Assets/Shaders`.
 
 ## How to Extend

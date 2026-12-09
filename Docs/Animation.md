@@ -45,7 +45,7 @@ separately authored/baked transform tracks or a skeletal export.
 | `Source/Components/Animation/Animator.h` / `.cpp` | Component, state-machine data, runtime API, `AnimationEvent` |
 | `Source/Cores/AnimationCore.h` / `.cpp` | Binding, state machine, sampling, pose writing |
 | `Source/Components/Graphics/Mesh.cpp` | `ResolveBones`, `UpdateSkin` (palette + posed bounds), `GetWorldBounds` |
-| `Assets/Shaders/Skinning.sh` | `u_bones[128]` and `skinMatrix(indices, weights)` |
+| `Assets/Shaders/Skinning.sh` | `u_bones[MAX_BONES]` (128 unless a build defines it: the web cook uses the Web profile's `MaxSkinBones`, `Docs/Cooking.md`) and `skinMatrix(indices, weights)` |
 | `Assets/Shaders/StandardSkinned.vert`, `ShadowDepthSkinned.vert`, `Picking/picking_skinned.vert` | Skinned variants of the main, shadow and picking vertex shaders |
 | `Tests/Source/AnimationTests.cpp` | Sampling, playback, transitions, 1D / 2D blends, events, layers, root motion |
 

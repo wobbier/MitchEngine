@@ -3,11 +3,15 @@
 #include "Utils/BGFXUtils.h"
 #include "Mathf.h"
 #include <algorithm>
+#include <string>
 
 namespace
 {
     constexpr uint64_t kClampLinear = BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP;
     constexpr int kMaxBloomMips = 6;
+    // 8-bit targets only the post chain samples (PostColor, UpscaleInput, EraInput): RGBA8, which
+    // every backend renders, samples and filters. WebGL2 has no BGRA8 texture format.
+    constexpr bgfx::TextureFormat::Enum kLdrIntermediateFormat = bgfx::TextureFormat::RGBA8;
 
     void DestroyIfValid( bgfx::FrameBufferHandle& handle )
     {
@@ -125,6 +129,28 @@ bgfx::TextureFormat::Enum Moonlight::FrameBuffer::GetDepthFormat()
 }
 
 
+std::string Moonlight::FrameBuffer::MissingRequiredFormats( const bgfx::Caps& InCaps )
+{
+    // Every camera renders its scene into RGBA16F and the post chain samples it filtered.
+    const uint32_t needed = BGFX_CAPS_FORMAT_TEXTURE_2D | BGFX_CAPS_FORMAT_TEXTURE_FRAMEBUFFER;
+    std::string missing;
+    for( bgfx::TextureFormat::Enum format : { bgfx::TextureFormat::RGBA16F, kLdrIntermediateFormat } )
+    {
+        if( ( InCaps.formats[format] & needed ) != needed )
+        {
+            missing += missing.empty() ? "" : ", ";
+            missing += format == bgfx::TextureFormat::RGBA16F ? "RGBA16F" : "RGBA8";
+        }
+    }
+    if( missing.empty() )
+    {
+        return {};
+    }
+    return "Renderer: the GPU can't render to and sample " + missing + " textures, which every camera needs, so cameras will be skipped"
+        " (on WebGL2 RGBA16F targets need the EXT_color_buffer_float extension)";
+}
+
+
 void Moonlight::FrameBuffer::Release()
 {
     // Framebuffers are created without owning their textures (the depth is shared).
@@ -232,7 +258,9 @@ bool Moonlight::FrameBuffer::EnsureAutoExposureTargets()
             // Start adapted to mid grey so the first frames aren't flashed.
             const float initial = 0.18f;
             adapted.Width = adapted.Height = 1;
-            adapted.Color = bgfx::createTexture2D( 1, 1, false, 1, bgfx::TextureFormat::R32F, BGFX_TEXTURE_RT | kClampLinear, bgfx::copy( &initial, sizeof( initial ) ) );
+            // Point sampled: one texel either way, and WebGL2 filters 32-bit float textures only
+            // with OES_texture_float_linear.
+            adapted.Color = bgfx::createTexture2D( 1, 1, false, 1, bgfx::TextureFormat::R32F, BGFX_TEXTURE_RT | kClampLinear | BGFX_SAMPLER_POINT, bgfx::copy( &initial, sizeof( initial ) ) );
             bgfx::setName( adapted.Color, "Adapted Luminance" );
             adapted.Buffer = CreateChecked( 1, &adapted.Color, "Adapted Luminance" );
         }
@@ -413,7 +441,7 @@ void Moonlight::FrameBuffer::EnsureUpscaleTarget()
 {
     if( !bgfx::isValid( UpscaleInput.Color ) )
     {
-        UpscaleInput = CreateColorTarget( static_cast<uint16_t>( std::max<uint32_t>( Width, 1 ) ), static_cast<uint16_t>( std::max<uint32_t>( Height, 1 ) ), bgfx::TextureFormat::BGRA8, "Camera Upscale Input" );
+        UpscaleInput = CreateColorTarget( static_cast<uint16_t>( std::max<uint32_t>( Width, 1 ) ), static_cast<uint16_t>( std::max<uint32_t>( Height, 1 ) ), kLdrIntermediateFormat, "Camera Upscale Input" );
     }
 }
 
@@ -422,7 +450,7 @@ void Moonlight::FrameBuffer::EnsureEraTarget()
 {
     if( !bgfx::isValid( EraInput.Color ) )
     {
-        EraInput = CreateColorTarget( static_cast<uint16_t>( std::max<uint32_t>( Width, 1 ) ), static_cast<uint16_t>( std::max<uint32_t>( Height, 1 ) ), bgfx::TextureFormat::BGRA8, "Camera Era Input" );
+        EraInput = CreateColorTarget( static_cast<uint16_t>( std::max<uint32_t>( Width, 1 ) ), static_cast<uint16_t>( std::max<uint32_t>( Height, 1 ) ), kLdrIntermediateFormat, "Camera Era Input" );
     }
 }
 
@@ -455,7 +483,7 @@ void Moonlight::FrameBuffer::ReCreate( uint32_t resetFlags )
     const bgfx::TextureHandle sceneAttachments[] = { SceneColor, DepthTexture };
     SceneBuffer = CreateChecked( 2, sceneAttachments, "Camera Scene" );
 
-    PostColor = bgfx::createTexture2D( width, height, false, 1, bgfx::TextureFormat::BGRA8, BGFX_TEXTURE_RT | kClampLinear );
+    PostColor = bgfx::createTexture2D( width, height, false, 1, kLdrIntermediateFormat, BGFX_TEXTURE_RT | kClampLinear );
     bgfx::setName( PostColor, "Camera Post LDR" );
     PostBuffer = CreateChecked( 1, &PostColor, "Camera Post LDR" );
     ParticleBuffer = CreateChecked( 1, &SceneColor, "Camera Particles" );
@@ -464,6 +492,9 @@ void Moonlight::FrameBuffer::ReCreate( uint32_t resetFlags )
     {
         const uint16_t outputWidth = static_cast<uint16_t>( std::max<uint32_t>( GetOutputWidth(), 1 ) );
         const uint16_t outputHeight = static_cast<uint16_t>( std::max<uint32_t>( GetOutputHeight(), 1 ) );
+        // BGRA8, like render textures (Texture.cpp): the editor's readbacks blit it into BGRA8
+        // copies. bgfx's GL backend stores a BGRA8 target as RGBA8 where the context has no BGRA
+        // (WebGL2), so it still renders and samples there.
         Texture = bgfx::createTexture2D( outputWidth, outputHeight, false, 1, bgfx::TextureFormat::BGRA8, BGFX_TEXTURE_RT | kClampLinear );
         bgfx::setName( Texture, "Camera Output" );
         // Colour only (ME-410): every pass that writes the final image (post, upscale, the

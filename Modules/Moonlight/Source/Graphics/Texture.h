@@ -262,6 +262,25 @@ namespace Moonlight
     };
 }
 
+namespace Moonlight::WebTextures
+{
+    // WEB-26: what bgfx's WebGL2 backend uploads as is. BC1-BC3 (S3TC), 8-bit R / RG / RGB / RGBA
+    // and 16/32-bit float formats are native; it decodes BC4 and BC5 on the CPU, swizzles BGRA8 on the
+    // CPU, emulates 16-bit unorm and rejects BC6H and BC7. Empty when InFormat is native, else the
+    // texturec format a web cook re-encodes the image into: R8 for BC4, RG8 for BC5 (normal maps keep
+    // x, y in two channels), half floats for 16-bit unorm and BC6H, RGBA8 for the rest.
+    std::string FallbackFormat( bgfx::TextureFormat::Enum InFormat );
+
+    // The format of a cooked .dds (a path or an absolute file, read through the VFS). False when it
+    // can't be read or parsed.
+    bool ReadFormat( const std::string& InDdsPath, bgfx::TextureFormat::Enum& OutFormat );
+    // The same from an image's bytes (the header is enough).
+    bool ParseFormat( const void* InBytes, size_t InSize, bgfx::TextureFormat::Enum& OutFormat );
+
+    // bimg's name for a format ("BC5", "RGBA8").
+    std::string FormatName( bgfx::TextureFormat::Enum InFormat );
+}
+
 struct TextureResourceMetadata
     : public MetaBase
 {
@@ -357,6 +376,10 @@ struct TextureResourceMetadata
 
 #if USING( ME_TOOLS )
     void Export() override;
+    // Cooks the image into InOutputPath (a .dds), as texturec format InTexturecFormat ("R8",
+    // "RGBA8"...; empty: the import settings' format, as Export does). Mips and normal-map
+    // renormalization follow the import settings. False when texturec failed.
+    bool ExportTo( const std::string& InOutputPath, const std::string& InTexturecFormat );
     // texturec runs off the main thread on hot reload.
     bool ExportsInBackground() const override
     {

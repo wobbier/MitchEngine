@@ -66,6 +66,22 @@ struct HardwareProfile
     };
     FeatureCaps Caps;
 
+    // ME-460: per-stage shader resource limits the target's graphics API guarantees ("ShaderLimits"
+    // in the JSON; 0 = no limit). They aren't enforced while the game runs: the shader limit test
+    // (ShaderLimitTests.cpp, ME-463) holds the engine's shaders to the profiles that set them.
+    struct ShaderLimits
+    {
+        int MaxFragmentSamplers = 0;        // texture units one fragment stage may sample (GL MAX_TEXTURE_IMAGE_UNITS)
+        int MaxVertexSamplers = 0;          // GL MAX_VERTEX_TEXTURE_IMAGE_UNITS
+        int MaxVertexUniformVectors = 0;    // vec4 uniforms in one vertex stage (a mat4 is 4)
+        int MaxFragmentUniformVectors = 0;  // vec4 uniforms in one fragment stage
+        int MaxColorAttachments = 0;        // render targets one pass may write (GL MAX_DRAW_BUFFERS)
+        // The bone palette (u_bones, MAX_BONES in Skinning.sh) the target's skinned stages are built
+        // with, so they fit MaxVertexUniformVectors (a bone is a mat4: 4 vectors).
+        int MaxSkinBones = 0;
+    };
+    ShaderLimits Shader;
+
     // The stricter of two cap sets: a feature stays on only if both have it, and a size takes the
     // smaller nonzero limit (0 = no limit).
     static FeatureCaps Combine( const FeatureCaps& InA, const FeatureCaps& InB );
@@ -271,4 +287,9 @@ private:
     double m_nextMemorySample = 0.0;
     uint64_t m_processBytes = 0;
     int64_t m_audioBytes = 0;
+    // ME-459: while the caps turn compute off, a frame that still dispatches is an error (logged
+    // once). Frames since the cap went off: bgfx's stats trail the cap by a frame or two.
+    int m_computeOffFrames = 0;
+    bool m_computeLeakLogged = false;
+    bool m_lastComputeCap = true;
 };

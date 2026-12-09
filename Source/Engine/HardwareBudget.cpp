@@ -173,6 +173,15 @@ void HardwareProfile::Deserialize( const json& InJson )
             Caps.MaxRenderScale = scale->get<float>();
         }
     }
+    if( auto limits = InJson.find( "ShaderLimits" ); limits != InJson.end() && limits->is_object() )
+    {
+        readInt( *limits, "MaxFragmentSamplers", Shader.MaxFragmentSamplers );
+        readInt( *limits, "MaxVertexSamplers", Shader.MaxVertexSamplers );
+        readInt( *limits, "MaxVertexUniformVectors", Shader.MaxVertexUniformVectors );
+        readInt( *limits, "MaxFragmentUniformVectors", Shader.MaxFragmentUniformVectors );
+        readInt( *limits, "MaxColorAttachments", Shader.MaxColorAttachments );
+        readInt( *limits, "MaxSkinBones", Shader.MaxSkinBones );
+    }
 }
 
 
@@ -477,6 +486,13 @@ void HardwareBudget::ApplyCaps()
         out.Instancing = caps.Instancing;
         out.DepthPrepass = caps.DepthPrepass;
         out.Compute = caps.Compute;
+        if( caps.Compute != m_lastComputeCap )
+        {
+            m_lastComputeCap = caps.Compute;
+            m_computeOffFrames = 0;
+            m_computeLeakLogged = false;
+            CLog::Log( CLog::LogType::Info, caps.Compute ? "Hardware caps: compute on" : "Hardware caps: compute off (the non-compute fallbacks run)" );
+        }
         out.MaxRenderScale = caps.MaxRenderScale;
         out.PlayerRenderScale = m_playerRenderScale;
         out.PlayerDynamicResolution = m_playerDynamicResolution;
@@ -741,6 +757,18 @@ void HardwareBudget::SampleMemory()
 
 void HardwareBudget::Update()
 {
+    // ME-459: with compute capped off (a profile such as Web, a quality preset or the look), no
+    // system may dispatch. Checked from the third frame on, as bgfx's stats trail the cap.
+    if( m_renderer && !m_renderer->FeatureCaps.Compute )
+    {
+        const bgfx::Stats* gpuStats = Moonlight::IsGpuAlive() ? bgfx::getStats() : nullptr;
+        if( ++m_computeOffFrames > 2 && !m_computeLeakLogged && gpuStats && gpuStats->numCompute > 0 )
+        {
+            m_computeLeakLogged = true;
+            YIKES( "Hardware caps: " + std::to_string( gpuStats->numCompute ) + " compute dispatches in a frame although the caps turn compute off" );
+        }
+    }
+
     const HardwareProfile* profile = GetActiveProfile();
     if( !profile || m_lines.empty() )
     {

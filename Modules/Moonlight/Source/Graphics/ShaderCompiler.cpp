@@ -2,6 +2,7 @@
 #include "Path.h"
 #include "Utils/BGFXUtils.h"
 #include "Utils/PlatformUtils.h"
+#include "CLog.h"
 #include "Dementia.h"
 
 namespace Moonlight::ShaderCompiler
@@ -49,8 +50,21 @@ namespace Moonlight::ShaderCompiler
     }
 
 
+    bool IsAvailable()
+    {
+        return USING( ME_PROCESSES );
+    }
+
+
     Result Compile( const Request& InRequest )
     {
+        if( !IsAvailable() )
+        {
+            Result refused;
+            refused.Log = "Shader compiler: can't compile " + InRequest.SourcePath + ": this build starts no child processes (ME_PROCESSES is off), so it has no shaderc";
+            CLog::Log( CLog::LogType::Error, refused.Log );
+            return refused;
+        }
         const Profile profile = InRequest.TargetProfile.Name.empty() ? GetRunningProfile() : InRequest.TargetProfile;
         const std::string varyingDef = InRequest.VaryingDefPath.empty() ? DefaultVaryingDef( InRequest.SourcePath ) : InRequest.VaryingDefPath;
 
@@ -67,6 +81,15 @@ namespace Moonlight::ShaderCompiler
             command += " -i " + Quote( include );
         }
         command += " --platform " + profile.Platform + " -p " + profile.Name;
+        if( !InRequest.Defines.empty() )
+        {
+            std::string defines;
+            for( const std::string& define : InRequest.Defines )
+            {
+                defines += ( defines.empty() ? "" : ";" ) + define;
+            }
+            command += " --define " + Quote( defines );
+        }
         const char* stageName = "fragment";
         if( InRequest.ShaderStage == Stage::Vertex )
         {
@@ -105,7 +128,8 @@ namespace Moonlight::ShaderCompiler
         }
         if( renderer == "essl" )
         {
-            return { HostPlatform(), "320_es" };
+            // GLSL ES 3.00: what WebGL2 and every GLES 3 device run.
+            return { HostPlatform(), "300_es" };
         }
         return { HostPlatform(), "spirv" };
     }
@@ -118,6 +142,24 @@ namespace Moonlight::ShaderCompiler
         profiles.push_back( { "windows", "s_5_0" } );
 #endif
         return profiles;
+    }
+
+
+    std::vector<Profile> GetPortableProfiles( Stage InStage )
+    {
+        std::vector<Profile> profiles = GetPortableProfiles();
+        // GLSL ES 3.00 has no compute (WebGL2 neither): compute stages rely on the non-compute fallbacks.
+        if( InStage != Stage::Compute )
+        {
+            profiles.push_back( GetWebProfile() );
+        }
+        return profiles;
+    }
+
+
+    Profile GetWebProfile()
+    {
+        return { "asm.js", "300_es" };
     }
 
 

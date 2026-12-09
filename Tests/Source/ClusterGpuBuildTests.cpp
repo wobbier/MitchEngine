@@ -1,4 +1,5 @@
 #include <doctest/doctest.h>
+#include "ShaderTestSupport.h"
 #include "Lighting/ClusterBuilder.h"
 #include "Lighting/GpuClusterBuilder.h"
 #include "Graphics/ShaderCompiler.h"
@@ -224,6 +225,10 @@ TEST_CASE( "GPU light clusters: a crowded scene reaches the per-cluster cap and 
 // build for every portable profile, like the other compute shaders.
 TEST_CASE( "shader compiler: the GPU light cluster shaders compile for every portable profile" )
 {
+    if( ShaderTestSupport::SkipWithoutShaderc() )
+    {
+        return;
+    }
     const std::filesystem::path directory = std::filesystem::path( Path( ".tmp/ClusterBuildShaderTests" ).FullPath );
     std::filesystem::remove_all( directory );
     std::filesystem::create_directories( directory );

@@ -118,6 +118,36 @@
                 "EnvironmentLighting": true,
                 "Instancing": true
             }
+        },
+        {
+            "Name": "Web",
+            "Extends": "Xbox 360",
+            "Description": "A browser tab on WebGL 2.0 (OpenGL ES 3.0 class): no compute shaders, only the ES 3.0 minimums guaranteed (2048 textures, 16 samplers and 256 vertex uniform vectors per stage, 4 draw buffers), and a 32-bit WebAssembly heap. Budgets start from the Xbox 360's.",
+            "ShaderModel": "OpenGL ES 3.0 / GLSL ES 3.00 (WebGL 2.0)",
+            "TargetFps": 60,
+            "UnifiedMemory": false,
+            "RamMiB": 2048,
+            "VramMiB": 512,
+            "TextureMiB": 256,
+            "Caps": {
+                "MaxTextureSize": 2048,
+                "MaxShadowResolution": 1024,
+                "VolumetricFog": false,
+                "MaxVolumetricSteps": 16,
+                "MaxVolumetricLightSamples": 4,
+                "MaxFroxelRows": 60,
+                "TemporalAA": false,
+                "Instancing": true,
+                "Compute": false
+            },
+            "ShaderLimits": {
+                "MaxFragmentSamplers": 16,
+                "MaxVertexSamplers": 16,
+                "MaxVertexUniformVectors": 256,
+                "MaxFragmentUniformVectors": 224,
+                "MaxColorAttachments": 4,
+                "MaxSkinBones": 48
+            }
         }
     ],
     "QualityPresets": [

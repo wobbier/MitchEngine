@@ -16,6 +16,8 @@
 #include "Graphics/ShaderCompiler.h"
 #include "Graphics/ShaderDependencies.h"
 #include "Graphics/SpriteAtlas.h"
+#include "Graphics/Texture.h"
+#include "Engine/HardwareBudget.h"
 #include "Materials/ShaderGraphAsset.h"
 #include "Utils/BGFXUtils.h"
 #include "Utils/PlatformUtils.h"
@@ -169,6 +171,7 @@ namespace Cook
         {
         case Platform::Windows: return "windows";
         case Platform::MacOS: return "macos";
+        case Platform::Web: return "web";
         case Platform::Linux:
         default: return "linux";
         }
@@ -177,7 +180,7 @@ namespace Cook
 
     bool ParsePlatform( const std::string& InName, Platform& OutPlatform )
     {
-        for( Platform platform : { Platform::Linux, Platform::Windows, Platform::MacOS } )
+        for( Platform platform : { Platform::Linux, Platform::Windows, Platform::MacOS, Platform::Web } )
         {
             if( InName == PlatformName( platform ) )
             {
@@ -195,16 +198,52 @@ namespace Cook
         {
         case Platform::Windows: return { "windows", "s_5_0", "dx11" };
         case Platform::MacOS: return { "osx", "metal", "metal" };
+        case Platform::Web:
+        {
+            // The binary name is Moonlight::GetPlatformString() on bgfx's GLES backend.
+            const Moonlight::ShaderCompiler::Profile web = Moonlight::ShaderCompiler::GetWebProfile();
+            return { web.Platform, web.Name, "essl" };
+        }
         case Platform::Linux:
         default: return { "linux", "spirv", "spirv" };
         }
     }
 
 
+    std::vector<std::string> ShaderDefines( Platform InPlatform )
+    {
+        if( InPlatform != Platform::Web )
+        {
+            return {};
+        }
+        // The skinning palette (Skinning.sh) at the Web hardware profile's MaxSkinBones. A cook runs
+        // before the engine starts, so the profiles may not be loaded yet.
+        if( HardwareBudget::Get().GetProfiles().empty() )
+        {
+            HardwareBudget::Get().ReloadProfiles();
+        }
+        for( const HardwareProfile& profile : HardwareBudget::Get().GetProfiles() )
+        {
+            if( profile.Name == "Web" && profile.Shader.MaxSkinBones > 0 )
+            {
+                return { "MAX_BONES=" + std::to_string( profile.Shader.MaxSkinBones ) };
+            }
+        }
+        return {};
+    }
+
+
+    bool ShipsShaderStage( const std::string& InStage, Platform InPlatform )
+    {
+        return InPlatform != Platform::Web || Moonlight::ShaderCompiler::StageFromPath( InStage ) != Moonlight::ShaderCompiler::Stage::Compute;
+    }
+
+
     AssetKind Classify( const std::string& InLogicalPath )
     {
-        // Dev caches and per-user state.
-        if( StartsWith( InLogicalPath, ".tmp/" ) || InLogicalPath.find( "://" ) != std::string::npos )
+        // Dev caches and per-user state, the engine's own included (a project outside the engine
+        // reads the engine's .tmp/MetadataCache.json through the Engine/ mount).
+        if( StartsWith( InLogicalPath, ".tmp/" ) || InLogicalPath.find( "/.tmp/" ) != std::string::npos || InLogicalPath.find( "://" ) != std::string::npos )
         {
             return AssetKind::Stripped;
         }
@@ -246,7 +285,12 @@ namespace Cook
         {
         case AssetKind::Texture: return { InAsset + ".dds" };
         case AssetKind::Model: return { InAsset + ".assbin" };
-        case AssetKind::ShaderStage: return { InAsset + "." + GetShaderProfile( InPlatform ).Binary + ".bin" };
+        case AssetKind::ShaderStage:
+            if( !ShipsShaderStage( InAsset, InPlatform ) )
+            {
+                return {};
+            }
+            return { InAsset + "." + GetShaderProfile( InPlatform ).Binary + ".bin" };
         case AssetKind::Data: return { InAsset };
         case AssetKind::Stripped:
         default: return {};
@@ -438,6 +482,10 @@ namespace Cook
                 ExpandModels();
                 PackSpriteAtlases();
                 CookTwins();
+                if( m_request.TargetPlatform == Platform::Web )
+                {
+                    CookWebTextures();
+                }
                 if( !m_report.Errors.empty() )
                 {
                     return;
@@ -460,10 +508,16 @@ namespace Cook
                 for( const std::string& asset : InAssets )
                 {
                     const AssetKind kind = Classify( asset );
+                    if( kind == AssetKind::ShaderStage && !ShipsShaderStage( asset, m_request.TargetPlatform ) )
+                    {
+                        continue;
+                    }
                     if( kind == AssetKind::ShaderStage )
                     {
                         const std::string source = Path( asset ).FullPath;
-                        if( Moonlight::IsShaderBinaryStale( source, source + "." + m_profile.Binary + ".bin" ) )
+                        // Binaries built with defines (the web's bone palette) are rebuilt every cook:
+                        // the staleness check sees files, not the defines a binary was built with.
+                        if( !ShaderDefines( m_request.TargetPlatform ).empty() || Moonlight::IsShaderBinaryStale( source, source + "." + m_profile.Binary + ".bin" ) )
                         {
                             jobs.push_back( { asset, nullptr } );
                         }
@@ -510,6 +564,10 @@ namespace Cook
                 for( const std::string& asset : InAssets )
                 {
                     const AssetKind kind = Classify( asset );
+                    if( kind == AssetKind::ShaderStage && !ShipsShaderStage( asset, m_request.TargetPlatform ) )
+                    {
+                        continue;
+                    }
                     if( ( kind == AssetKind::Texture || kind == AssetKind::Model || kind == AssetKind::ShaderStage ) && !Path( ShippedFiles( asset, m_request.TargetPlatform ).front() ).Exists )
                     {
                         Error( "Couldn't cook " + asset + " for " + PlatformName( m_request.TargetPlatform ) );
@@ -534,6 +592,7 @@ namespace Cook
                 request.ShaderStage = Moonlight::ShaderCompiler::StageFromPath( source );
                 request.TargetProfile = { m_profile.CompilerPlatform, m_profile.Profile };
                 request.WriteDepends = true;
+                request.Defines = ShaderDefines( m_request.TargetPlatform );
                 const Moonlight::ShaderCompiler::Result result = Moonlight::ShaderCompiler::Compile( request );
                 if( !result.Success )
                 {
@@ -565,7 +624,11 @@ namespace Cook
 
             void AddAsset( const std::string& InAsset )
             {
-                if( InAsset.empty() || IsExcluded( InAsset ) || !m_assets.insert( InAsset ).second )
+                if( InAsset.empty() || IsExcluded( InAsset ) || ( Classify( InAsset ) == AssetKind::ShaderStage && !ShipsShaderStage( InAsset, m_request.TargetPlatform ) ) )
+                {
+                    return;
+                }
+                if( !m_assets.insert( InAsset ).second )
                 {
                     return;
                 }
@@ -673,7 +736,7 @@ namespace Cook
                 for( const std::string& stage : Moonlight::FindEngineShaderStages() )
                 {
                     const std::string canonical = CanonicalAsset( stage );
-                    if( !canonical.empty() )
+                    if( !canonical.empty() && ShipsShaderStage( canonical, m_request.TargetPlatform ) )
                     {
                         m_engineStages.push_back( canonical );
                         AddAsset( canonical );
@@ -920,6 +983,97 @@ namespace Cook
             }
 
 
+            // WEB-26: a texture whose cooked twin bgfx's WebGL2 backend would decode or reject
+            // (Moonlight::WebTextures::FallbackFormat) is cooked again for the web into
+            // .tmp/CookWeb/<asset>.dds, which ships under the twin's name. Redone when the twin is
+            // newer.
+            void CookWebTextures()
+            {
+                for( const std::string& asset : m_assets )
+                {
+                    if( Classify( asset ) != AssetKind::Texture )
+                    {
+                        continue;
+                    }
+                    const std::string twin = ShippedFiles( asset, m_request.TargetPlatform ).front();
+                    const Path twinPath( twin );
+                    if( !twinPath.Exists )
+                    {
+                        continue;   // WriteTree reports it
+                    }
+                    bgfx::TextureFormat::Enum format = bgfx::TextureFormat::Unknown;
+                    if( !Moonlight::WebTextures::ReadFormat( twinPath.FullPath, format ) )
+                    {
+                        Error( "Couldn't read the texture format of " + twin );
+                        continue;
+                    }
+                    const std::string fallback = Moonlight::WebTextures::FallbackFormat( format );
+                    if( fallback.empty() )
+                    {
+                        continue;
+                    }
+                    const std::filesystem::path webTwin = std::filesystem::path( Path( ".tmp/CookWeb" ).FullPath ) / ( asset + ".dds" );
+                    std::error_code error;
+                    bgfx::TextureFormat::Enum cachedFormat = bgfx::TextureFormat::Unknown;
+                    const bool fresh = std::filesystem::exists( webTwin, error )
+                        && std::filesystem::last_write_time( webTwin, error ) >= std::filesystem::last_write_time( twinPath.FullPath, error )
+                        && Moonlight::WebTextures::ReadFormat( webTwin.generic_string(), cachedFormat )
+                        && Moonlight::WebTextures::FormatName( cachedFormat ) == fallback;
+                    if( !fresh )
+                    {
+                        SharedPtr<MetaBase> meta = ResourceCache::GetInstance().LoadMetadata( Path( asset ) );
+                        TextureResourceMetadata* texture = dynamic_cast<TextureResourceMetadata*>( meta.get() );
+                        std::filesystem::create_directories( webTwin.parent_path(), error );
+                        if( !texture || !texture->ExportTo( webTwin.generic_string(), fallback ) )
+                        {
+                            Error( "Couldn't cook " + asset + " as " + fallback + " for the web" );
+                            continue;
+                        }
+                    }
+                    CLog::Log( CLog::LogType::Info, "Cook: " + asset + " ships as " + fallback + " for the web (" + Moonlight::WebTextures::FormatName( format ) + " isn't native on WebGL2)" );
+                    m_shipFrom[twin] = webTwin.generic_string();
+                }
+            }
+
+
+            // A shipped file's bytes: a platform-specific cook of it (m_shipFrom), else the file.
+            bool ReadShipped( const std::string& InFile, std::vector<uint8_t>& OutBytes ) const
+            {
+                const auto replaced = m_shipFrom.find( InFile );
+                if( replaced == m_shipFrom.end() )
+                {
+                    return VFS::Get().ReadBytes( InFile, OutBytes );
+                }
+                std::ifstream stream( replaced->second, std::ios::binary );
+                if( !stream )
+                {
+                    return false;
+                }
+                OutBytes.assign( std::istreambuf_iterator<char>( stream ), std::istreambuf_iterator<char>() );
+                return true;
+            }
+
+
+            // The web cook ships no texture bgfx's WebGL2 backend decodes on the CPU or rejects.
+            void CheckWebTexture( const std::string& InFile, const std::vector<uint8_t>& InBytes )
+            {
+                if( m_request.TargetPlatform != Platform::Web || !EndsWith( InFile, ".dds" ) )
+                {
+                    return;
+                }
+                bgfx::TextureFormat::Enum format = bgfx::TextureFormat::Unknown;
+                if( !Moonlight::WebTextures::ParseFormat( InBytes.data(), InBytes.size(), format ) )
+                {
+                    Error( "Couldn't read the texture format of " + InFile );
+                    return;
+                }
+                if( !Moonlight::WebTextures::FallbackFormat( format ).empty() )
+                {
+                    Error( InFile + " is " + Moonlight::WebTextures::FormatName( format ) + ", which WebGL2 doesn't take as is" );
+                }
+            }
+
+
             // The runtime form of everything, the registry and the manifest.
             void WriteTree()
             {
@@ -958,11 +1112,12 @@ namespace Cook
                 for( const auto& [file, asset] : files )
                 {
                     std::vector<uint8_t> bytes;
-                    if( !VFS::Get().ReadBytes( file, bytes ) )
+                    if( !ReadShipped( file, bytes ) )
                     {
                         Error( "Couldn't read " + file );
                         continue;
                     }
+                    CheckWebTexture( file, bytes );
                     if( !WriteBytes( out / file, bytes.data(), bytes.size() ) )
                     {
                         Error( "Couldn't write " + ( out / file ).generic_string() );
@@ -1101,7 +1256,7 @@ namespace Cook
                     for( const auto& [file, asset] : InFiles )
                     {
                         std::vector<uint8_t> bytes;
-                        if( VFS::Get().ReadBytes( file, bytes ) )
+                        if( ReadShipped( file, bytes ) )
                         {
                             InSink( file, bytes.data(), bytes.size() );
                         }
@@ -1123,6 +1278,8 @@ namespace Cook
             std::vector<std::string> m_engineStages;
             std::set<std::string> m_assets;
             std::set<std::string> m_rawReads;
+            // Shipped logical path -> the physical file to ship under that name (web textures).
+            std::map<std::string, std::string> m_shipFrom;
             json m_registry = json::object();
             json m_spriteAtlases = json::object();
         };

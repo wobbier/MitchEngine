@@ -3,7 +3,11 @@
 
 // GPU skinning: up to four influences per vertex (a_indices / a_weight, vertex stream 1) into a
 // palette of mesh-space bone matrices set per draw. Vertices without weights stay rigid.
+// A build can shrink the palette (shaderc --define MAX_BONES=n): the web cook uses the Web hardware
+// profile's ShaderLimits.MaxSkinBones, since 128 mat4s are over WebGL2's 256-vector minimum.
+#ifndef MAX_BONES
 #define MAX_BONES 128
+#endif
 uniform mat4 u_bones[MAX_BONES];
 
 // indices arrive normalized (bone / 255).

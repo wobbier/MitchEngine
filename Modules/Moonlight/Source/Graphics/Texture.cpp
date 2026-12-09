@@ -1220,6 +1220,73 @@ bool TextureResourceMetadata::LooksLikeNormalMap( const std::string& InFileName 
 }
 
 
+std::string Moonlight::WebTextures::FallbackFormat( bgfx::TextureFormat::Enum InFormat )
+{
+    switch( InFormat )
+    {
+    case bgfx::TextureFormat::BC1:
+    case bgfx::TextureFormat::BC2:
+    case bgfx::TextureFormat::BC3:
+    case bgfx::TextureFormat::R8:
+    case bgfx::TextureFormat::RG8:
+    case bgfx::TextureFormat::RGB8:
+    case bgfx::TextureFormat::RGBA8:
+    case bgfx::TextureFormat::R16F:
+    case bgfx::TextureFormat::RG16F:
+    case bgfx::TextureFormat::RGBA16F:
+    case bgfx::TextureFormat::R32F:
+    case bgfx::TextureFormat::RG32F:
+    case bgfx::TextureFormat::RGBA32F:
+        return {};
+    case bgfx::TextureFormat::BC4:
+        return "R8";
+    case bgfx::TextureFormat::BC5:
+        return "RG8";
+    case bgfx::TextureFormat::R16:
+        return "R16F";
+    case bgfx::TextureFormat::RG16:
+        return "RG16F";
+    case bgfx::TextureFormat::RGBA16:
+    case bgfx::TextureFormat::BC6H:
+        return "RGBA16F";
+    default:
+        return "RGBA8";
+    }
+}
+
+
+bool Moonlight::WebTextures::ReadFormat( const std::string& InDdsPath, bgfx::TextureFormat::Enum& OutFormat )
+{
+    // Through the VFS like every runtime read (an absolute path names its file, Docs/VFS.md);
+    // ParseFormat reads only the header.
+    std::vector<uint8_t> bytes;
+    return VFS::Get().ReadBytes( Path( InDdsPath, true ), bytes ) && ParseFormat( bytes.data(), bytes.size(), OutFormat );
+}
+
+
+bool Moonlight::WebTextures::ParseFormat( const void* InBytes, size_t InSize, bgfx::TextureFormat::Enum& OutFormat )
+{
+    if( !InBytes || InSize == 0 )
+    {
+        return false;
+    }
+    bimg::ImageContainer image;
+    bx::Error error;
+    if( !bimg::imageParse( image, InBytes, static_cast<uint32_t>( std::min<size_t>( InSize, 148 ) ), &error ) || !error.isOk() )
+    {
+        return false;
+    }
+    OutFormat = static_cast<bgfx::TextureFormat::Enum>( image.m_format );
+    return true;
+}
+
+
+std::string Moonlight::WebTextures::FormatName( bgfx::TextureFormat::Enum InFormat )
+{
+    return bimg::getName( static_cast<bimg::TextureFormat::Enum>( InFormat ) );
+}
+
+
 #if USING( ME_TOOLS )
 bool TextureResourceMetadata::MarkAsNormalMap( const Path& InPath )
 {
@@ -1381,6 +1448,20 @@ void TextureResourceMetadata::OnEditorInspect()
 
 void TextureResourceMetadata::Export()
 {
+    ExportTo( FilePath.FullPath + ".dds", std::string() );
+}
+
+
+bool TextureResourceMetadata::ExportTo( const std::string& InOutputPath, const std::string& InTexturecFormat )
+{
+    bool exported = true;
+    if( !InTexturecFormat.empty() )
+    {
+        // A format override writes a side copy: a failed run must not leave an old one looking
+        // fresh (Win64 and macOS don't report texturec's exit status).
+        std::error_code error;
+        std::filesystem::remove( InOutputPath, error );
+    }
     std::string exportType = " --as dds";
     if( GenerateMIPs )
     {
@@ -1392,7 +1473,11 @@ void TextureResourceMetadata::Export()
     {
         exportType += " -n";
     }
-    if( format != OutputTextureFormat::None )
+    if( !InTexturecFormat.empty() )
+    {
+        exportType += " -t " + InTexturecFormat;
+    }
+    else if( format != OutputTextureFormat::None )
     {
         exportType += " -t " + OutputFormatFromEnum( format );
         exportType += " -q " + OutputQualityFromEnum( OutputQuality );
@@ -1459,7 +1544,7 @@ void TextureResourceMetadata::Export()
 
     std::string progArgs = "-f \"";
     progArgs += source;
-    progArgs += "\" -o \"" + FilePath.FullPath + ".dds\"" + exportType;
+    progArgs += "\" -o \"" + InOutputPath + "\"" + exportType;
     // ./shaderc -f ../../../Assets/Shaders/vs_cubes.shader -o ../../../Assets/Shaders/dummy.bin --varyingdef ./varying.def.sc --platform windows -p vs_5_0 --type vertex
     CLog::GetInstance().Log( CLog::LogType::Info, progArgs );
     PlatformUtils::SystemCall( texturecPath, progArgs );
@@ -1469,7 +1554,7 @@ void TextureResourceMetadata::Export()
 
     std::string progArgs = "-f \"";
     progArgs += source;
-    progArgs += "\" -o \"" + FilePath.FullPath + ".dds\"" + exportType;
+    progArgs += "\" -o \"" + InOutputPath + "\"" + exportType;
     CLog::GetInstance().Log( CLog::LogType::Info, progArgs );
     PlatformUtils::SystemCall( texturecPath, progArgs );
 
@@ -1479,15 +1564,19 @@ void TextureResourceMetadata::Export()
     if( launcher.empty() )
     {
         YIKES( "Could not locate Engine/Tools/RunTextureCompiler.sh for texture export." );
-        return;
+        exported = false;
     }
-    const std::string command = ShellQuote( launcher.string() )
-        + " -f " + ShellQuote( source )
-        + " -o " + ShellQuote( FilePath.FullPath + ".dds" ) + exportType;
-    std::string output;
-    if( PlatformUtils::RunCommand( command, output ) != 0 )
+    else
     {
-        YIKES( "Texture export failed for " + FilePath.FullPath + ": " + output );
+        const std::string command = ShellQuote( launcher.string() )
+            + " -f " + ShellQuote( source )
+            + " -o " + ShellQuote( InOutputPath ) + exportType;
+        std::string output;
+        if( PlatformUtils::RunCommand( command, output ) != 0 )
+        {
+            YIKES( "Texture export failed for " + FilePath.FullPath + ": " + output );
+            exported = false;
+        }
     }
 
 #endif
@@ -1496,6 +1585,7 @@ void TextureResourceMetadata::Export()
         std::error_code error;
         std::filesystem::remove( expandedSource, error );
     }
+    return exported && std::filesystem::exists( InOutputPath );
 }
 
 #endif

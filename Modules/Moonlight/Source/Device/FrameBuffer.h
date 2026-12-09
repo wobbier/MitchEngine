@@ -2,14 +2,15 @@
 #include "bgfx/bgfx.h"
 #include "bx/bx.h"
 #include "Math/Vector2.h"
+#include <string>
 #include <vector>
 
 namespace Moonlight
 {
     // A camera's render targets.
     //   SceneBuffer: HDR colour (RGBA16F) + sampleable depth; the scene renders here.
-    //   PostBuffer:  LDR intermediate between post passes (tonemap output before FXAA).
-    //   Buffer:      the final LDR image (Texture), what views and editor panels sample. Colour
+    //   PostBuffer:  LDR (RGBA8) intermediate between post passes (tonemap output before FXAA).
+    //   Buffer:      the final LDR image (Texture, BGRA8), what views and editor panels sample. Colour
     //                only: nothing drawn into it depth-tests (ME-410). Render texture cameras have
     //                none: their final image goes into the texture asset (OwnsOutput false).
     // Width x Height is the internal (render) size the scene and post passes run at;
@@ -164,6 +165,11 @@ namespace Moonlight
         bool OwnsOutput = true;
 
         static bgfx::TextureFormat::Enum GetDepthFormat();
+
+        // Empty when InCaps can render to and sample the colour formats every camera needs
+        // (RGBA16F for the scene, RGBA8 for the post chain); else a readable error naming them.
+        // The renderer logs it once at startup.
+        static std::string MissingRequiredFormats( const bgfx::Caps& InCaps );
 
         // True when bgfx couldn't create one of this camera's framebuffers: its fixed pool
         // (BGFX_CONFIG_MAX_FRAME_BUFFERS) ran out (ME-274). The renderer then skips the camera,

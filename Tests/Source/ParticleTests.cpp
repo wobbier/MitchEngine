@@ -1,4 +1,5 @@
 #include <doctest/doctest.h>
+#include "ShaderTestSupport.h"
 #include "Components/Effects/ParticleSystem.h"
 #include "Graphics/ShaderCompiler.h"
 #include "Particles/GpuParticles.h"
@@ -423,6 +424,10 @@ TEST_CASE( "Particles: GPU bounds hold every particle of the same CPU simulation
 
 TEST_CASE( "Particles: the GPU simulation and alpha sort shaders compile for every portable profile" )
 {
+    if( ShaderTestSupport::SkipWithoutShaderc() )
+    {
+        return;
+    }
     const std::filesystem::path directory = std::filesystem::path( Path( ".tmp/ParticleSimShaderTests" ).FullPath );
     std::filesystem::remove_all( directory );
     std::filesystem::create_directories( directory );
