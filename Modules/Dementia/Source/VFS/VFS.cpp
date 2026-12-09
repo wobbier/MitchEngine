@@ -523,7 +523,21 @@ bool VFS::ReadBytes( const Path& InPath, std::vector<uint8_t>& OutBytes ) const
 
 bool VFS::WriteText( const Path& InPath, const std::string& InText ) const
 {
-    return WritePhysicalText( InPath.FullPath, InText );
+    if( !WritePhysicalText( InPath.FullPath, InText ) )
+    {
+        return false;
+    }
+    // A Path holds only where it resolved to: under the user root, it was a user:// write.
+    const std::string userRoot = GetUserRoot();
+    if( !userRoot.empty() )
+    {
+        const std::filesystem::path relative = std::filesystem::path( InPath.FullPath ).lexically_normal().lexically_relative( std::filesystem::path( userRoot ).lexically_normal() );
+        if( !relative.empty() && *relative.begin() != ".." )
+        {
+            NoteUserWrite();
+        }
+    }
+    return true;
 }
 
 
@@ -562,11 +576,42 @@ bool VFS::WriteText( const std::string& InLogicalPath, const std::string& InText
         {
             continue;
         }
-        return mount.Source->WriteText( RelativeTo( mount, InLogicalPath ), InText );
+        const bool written = mount.Source->WriteText( RelativeTo( mount, InLogicalPath ), InText );
+        if( written && mount.Prefix == kUserScheme )
+        {
+            NoteUserWrite();
+        }
+        return written;
     }
 
     YIKES( "VFS: no writable mount serves " + InLogicalPath );
     return false;
+}
+
+
+void VFS::NoteUserWrite() const
+{
+    m_userWritten.store( true, std::memory_order_release );
+}
+
+
+bool VFS::FlushUserWrites()
+{
+    if( !m_userWritten.exchange( false, std::memory_order_acq_rel ) )
+    {
+        return false;
+    }
+    if( m_userFlushHook )
+    {
+        m_userFlushHook();
+    }
+    return true;
+}
+
+
+void VFS::SetUserFlushHook( std::function<void()> InHook )
+{
+    m_userFlushHook = std::move( InHook );
 }
 
 

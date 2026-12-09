@@ -68,7 +68,15 @@ public:
     // The file an entity's scene came from: its additive scene's, else the main scene's.
     std::string GetEntityScenePath( const Entity& InEntity ) const;
 
+    // The main loop: BeginRun, then Tick until it returns false, then EndRun (WEB-12).
     void Run();
+    // The loop in its three parts, for a host that drives the frames itself (AppHost.h). BeginRun:
+    // the game's OnStart, the boot scene, networking, the clock. Tick: one frame; false when the run
+    // ends (the window closed, automation finished, a session ended), after the game's OnEnd.
+    // EndRun: after the last frame, the net report, user state and settings, then Shutdown.
+    void BeginRun();
+    bool Tick();
+    void EndRun();
     // What the process should exit with once Run returns (non-zero: a --server / --connect that couldn't start).
     int GetExitCode() const;
     // The command line's networking: the session, the replay viewer, the Net Debugger (NET-5).
@@ -144,6 +152,11 @@ public:
     // the driver has one, its low latency mode. --frame-pacing overrides the pacer's for a run.
     void ApplyPlayerLowLatency( const std::string& InMode );
     FramePacer& GetFramePacer() { return m_framePacer; }
+    // WEB-13: the host calls Tick on its own schedule (a browser's frame callback, AppHost.h), so
+    // Tick never sleeps: no FramePacer::Wait and no frame-rate limiter. Off by default (the engine
+    // paces its own loop); AppHost::Start turns it on.
+    void SetHostPacesFrames( bool InHostPaces ) { m_hostPacesFrames = InHostPaces; }
+    bool IsHostPacingFrames() const { return m_hostPacesFrames; }
     float GetMaxFrameRate() const { return m_maxFrameRate; }
     // PLAY-9: crash reports an earlier session left (found at start-up, then marked seen), oldest
     // first: what a game's upload hook would send.
@@ -159,6 +172,9 @@ private:
     // A monotonic clock for the network layer, in seconds.
     double NetSeconds() const;
     void LimitFrameRate( std::chrono::steady_clock::time_point frameStart );
+    // WEB-14: every frame, checks twice a second whether the user state changed and settled, and saves it.
+    void SaveUserStateWhenSettled();
+    std::chrono::steady_clock::time_point m_nextUserStateCheck{};
     // Logs the threads the engine starts and their bound (ME-319).
     void LogThreadInventory();
     void LoadSceneInternal( const std::string& SceneFile, const json* InData );
@@ -188,6 +204,7 @@ private:
     bool m_forceQuit = false;
     bool m_stepRequested = false;
     bool m_isInitialized = false;
+    bool m_hostPacesFrames = false;
     ME_SINGLETON_DEFINITION( Engine )
 
     BGFXRenderer* NewRenderer = nullptr;

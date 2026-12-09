@@ -5,12 +5,16 @@
 #include "Core/CommandLine.h"
 #include "Engine/Project.h"
 #include "Net/NetReplayDump.h"
+#include "Engine/AppHost.h"
+#include <memory>
 
 class Game
 {
 public:
     Game() = delete;
     Game( int argc, char** argv ) {};
+    // The entry point owns the game through a Game pointer (AppHost.h).
+    virtual ~Game() = default;
     virtual void OnInitialize() = 0;
 
     virtual void OnStart() = 0;
@@ -38,10 +42,7 @@ public:
             return NetReplayDump::Run();                                    \
         if(!Project::InitFromCommandLine())                                 \
             return 1;                                                       \
-        className app(argc, argv);                                          \
-		GetEngine().Init(&app);                                             \
-		GetEngine().Run();                                                  \
-		return GetEngine().GetExitCode();                                   \
+        return AppHost::Run(std::make_unique<className>(argc, argv));       \
     }                                                                       \
     __pragma(warning(push))                                                 \
     __pragma(warning(disable: 4447))                                        \
@@ -59,9 +60,6 @@ public:
             return NetReplayDump::Run();                                    \
         if(!Project::InitFromCommandLine())                                 \
             return 1;                                                       \
-        className app(argc, argv);                                          \
-		GetEngine().Init(&app);                                             \
-		GetEngine().Run();                                                  \
-		return GetEngine().GetExitCode();                                   \
+        return AppHost::Run(std::make_unique<className>(argc, argv));       \
 	}
 #endif

@@ -41,6 +41,8 @@ namespace
         }
         std::error_code error;
         std::filesystem::rename( PhysicalPath( temp ), PhysicalPath( InLogicalPath ), error );
+        // The platform's flush (VFS::FlushUserWrites) must see the rename, not just the temporary file.
+        VFS::Get().NoteUserWrite();
         if( error )
         {
             std::filesystem::remove( PhysicalPath( temp ), error );
@@ -254,6 +256,7 @@ bool SaveGames::Delete( const std::string& InSlot )
     }
     std::error_code error;
     std::filesystem::remove_all( PhysicalPath( GetSlotDirectory( InSlot ) ), error );
+    VFS::Get().NoteUserWrite();
     CLog::Log( CLog::LogType::Info, "SaveGame: deleted " + InSlot );
     return !error;
 }

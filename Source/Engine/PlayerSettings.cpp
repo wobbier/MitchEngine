@@ -6,6 +6,7 @@
 #include "Cores/AudioCore.h"
 #include "Cores/UI/RmlUiCore.h"
 #include "Engine/AutomationRunner.h"
+#include "Engine/DevConsole.h"
 #include "Engine/HardwareBudget.h"
 #include "Input/InputActions.h"
 #include "VFS/VFS.h"
@@ -323,6 +324,61 @@ void PlayerSettings::Init( const Targets& InTargets )
     const bool persistent = !AutomationRunner::IsUnattendedRun() || CommandLine::Has( "--user-dir" );
     SetPath( persistent ? kDefaultPath : "" );
     Load();
+    RegisterCommands();
+}
+
+
+void PlayerSettings::RegisterCommands()
+{
+    static bool registered = false;
+    if( registered )
+    {
+        return;
+    }
+    registered = true;
+    DevConsole::Get().Register( "settings", "the player's settings: settings [get] <key> | set <key> <value> | save | reset | path",
+        []( const std::vector<std::string>& InArgs ) -> std::string {
+            PlayerSettings& settings = Get();
+            const std::string verb = InArgs.empty() ? std::string() : InArgs[0];
+            if( verb.empty() )
+            {
+                return settings.GetDocument().dump( 2 );
+            }
+            if( verb == "save" )
+            {
+                return settings.Save() ? "saved " + settings.GetPath() : std::string( "not saved: in memory only (unattended run without --user-dir)" );
+            }
+            if( verb == "reset" )
+            {
+                settings.Reset();
+                return "reset to the defaults";
+            }
+            if( verb == "path" )
+            {
+                return settings.IsPersistent() ? settings.GetPath() : std::string( "(in memory only)" );
+            }
+            if( verb == "set" )
+            {
+                if( InArgs.size() < 3 )
+                {
+                    return "usage: settings set <key> <value>";
+                }
+                json value = json::parse( InArgs[2], nullptr, false );
+                if( value.is_discarded() )
+                {
+                    value = InArgs[2];
+                }
+                std::string error;
+                if( !settings.SetValue( InArgs[1], value, &error ) )
+                {
+                    return "rejected: " + error;
+                }
+                return InArgs[1] + " = " + settings.GetValue( InArgs[1] ).dump();
+            }
+            const std::string key = verb == "get" && InArgs.size() > 1 ? InArgs[1] : verb;
+            const json value = settings.GetValue( key );
+            return value.is_null() ? "no setting " + key : key + " = " + value.dump();
+        } );
 }
 
 
@@ -378,6 +434,8 @@ bool PlayerSettings::Save()
     // The rename replaces the old file in one step: a crash mid-write leaves the old settings.
     std::error_code error;
     std::filesystem::rename( staged.PhysicalPath, target.PhysicalPath, error );
+    // The platform's flush (VFS::FlushUserWrites) must see the rename, not just the staged file.
+    VFS::Get().NoteUserWrite();
     if( error )
     {
         std::filesystem::remove( staged.PhysicalPath, error );

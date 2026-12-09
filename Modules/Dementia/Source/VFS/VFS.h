@@ -1,5 +1,6 @@
 #pragma once
 #include <atomic>
+#include <functional>
 #include <mutex>
 #include <fstream>
 #include <set>
@@ -160,6 +161,18 @@ public:
     // The recorded spelling of a resolution; empty for anything that isn't overlay content.
     static std::string RecordedSpelling( const VfsResolved& InResolved );
 
+    // WEB-14: user:// writes reach the platform's storage. Every write through the VFS that lands
+    // under user:// (both WriteText forms, so File::Write too) notes itself; code that changes
+    // user:// files another way (a rename over a file, a removal) calls NoteUserWrite after it.
+    // FlushUserWrites runs the flush hook once if anything was noted since the last flush, and
+    // says whether it did: the engine calls it at the end of every frame and after its last saves.
+    // A platform whose files only persist once synced (a browser's IndexedDB) installs the hook;
+    // natively there is none and a flush does nothing. NoteUserWrite is thread safe (save games
+    // write on the background lane); the hook and the flush belong to the main thread.
+    void NoteUserWrite() const;
+    bool FlushUserWrites();
+    void SetUserFlushHook( std::function<void()> InHook );
+
 private:
     VFS();
     ME_HARDSTUCK( VFS );
@@ -173,6 +186,8 @@ private:
     std::string m_engineRoot;
 
     std::atomic<bool> m_recording{ false };
+    mutable std::atomic<bool> m_userWritten{ false };
+    std::function<void()> m_userFlushHook;
     mutable std::mutex m_recordMutex;
     mutable std::set<std::string> m_recorded;
 };

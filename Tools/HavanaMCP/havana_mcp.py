@@ -4,7 +4,10 @@ with the editor, through the automation the engine already has.
 
 It speaks MCP over stdio (newline-delimited JSON-RPC 2.0, protocol 2024-11-05) with no dependencies.
 Every tool runs from the project root (the folder with Project/Game.meproj, or the working
-directory). Editor sessions are headless (Engine/Tools/Headless.sh: a private Xvfb display), one
+directory). From an engine checkout's own root, which is not a project, editor sessions open a
+scratch copy of the engine's Empty template (.tmp/MCP/Project, refreshed from Templates/Empty
+before the server's first editor session) or the project HAVANA_PROJECT names; scenes inside the template are
+opened in the copy. Editor sessions are headless (Engine/Tools/Headless.sh: a private Xvfb display), one
 per call, unattended, so nothing touches the user's own editor, layout or preferences.
 
 Tools:
@@ -24,6 +27,7 @@ import base64
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -35,6 +39,46 @@ ROOT = os.path.normpath(os.path.join(ENGINE, "..")) if os.path.basename(ENGINE) 
 EDITOR = os.environ.get("HAVANA_EDITOR", os.path.join(ROOT, ".build", "Editor_Debug", "Havana"))
 HEADLESS = os.path.join(ENGINE, "Tools", "Headless.sh")
 SCRATCH = os.path.join(ROOT, ".tmp", "MCP")
+TEMPLATE = os.path.join(ENGINE, "Templates", "Empty")
+
+
+def is_project(folder):
+    return os.path.isfile(os.path.join(folder, "Project", "Game.meproj"))
+
+
+# The project editor sessions open: the root itself when it is one. An engine checkout's root is
+# not (the editor would open the Project Hub and nothing runs), so there the sessions pass
+# --project with HAVANA_PROJECT or a scratch copy of the Empty template; a copy, because the
+# editor writes into the project it opens (script builds, layout, caches).
+PROJECT = ROOT if is_project(ROOT) else os.path.abspath(os.environ.get("HAVANA_PROJECT") or os.path.join(SCRATCH, "Project"))
+_project_ready = False
+
+
+def editor_project_args():
+    global _project_ready
+    if PROJECT == ROOT:
+        return []
+    if not _project_ready and PROJECT == os.path.join(SCRATCH, "Project") and os.path.isdir(TEMPLATE):
+        # The template's files over the copy's; its .tmp/ (script builds, caches) is kept.
+        shutil.copytree(TEMPLATE, PROJECT, dirs_exist_ok=True)
+    _project_ready = True
+    return ["--project", PROJECT]
+
+
+def editor_scene(scene):
+    """A scene argument (relative to the root) as the editor's project sees it."""
+    if PROJECT == ROOT:
+        return scene
+    path = os.path.normpath(os.path.join(ROOT, scene))
+    bases = [PROJECT] + ([TEMPLATE] if PROJECT == os.path.join(SCRATCH, "Project") else [])
+    for base in bases:
+        try:
+            inside = os.path.commonpath([path, base]) == base
+        except ValueError:  # another drive (Windows)
+            inside = False
+        if inside:
+            return os.path.relpath(path, base).replace(os.sep, "/")
+    return path
 
 
 def editor_command(args):
@@ -53,7 +97,7 @@ def run_editor(args, timeout):
     env = dict(os.environ)
     env.pop("WAYLAND_DISPLAY", None)
     try:
-        done = subprocess.run(editor_command(args), cwd=ROOT, env=env, capture_output=True, text=True, timeout=timeout)
+        done = subprocess.run(editor_command(editor_project_args() + args), cwd=ROOT, env=env, capture_output=True, text=True, timeout=timeout)
         return done.returncode, done.stdout + done.stderr
     except subprocess.TimeoutExpired as e:
         out = (e.stdout or b"").decode(errors="replace") if isinstance(e.stdout, bytes) else (e.stdout or "")
@@ -79,7 +123,7 @@ def tool_run_edscript(args):
     result_path = path + ".result.json"
     cli = ["--editor-exec", path, "--editor-exec-result", result_path]
     if args.get("scene"):
-        cli = ["--scene", args["scene"]] + cli
+        cli = ["--scene", editor_scene(args["scene"])] + cli
     code, log = run_editor(cli, int(args.get("timeout_s", 600)))
     result = {}
     if os.path.exists(result_path):

@@ -1,6 +1,8 @@
 #include "PCH.h"
 #include "EngineConfig.h"
+#include "CLog.h"
 #include "Engine/AutomationRunner.h"
+#include "VFS/VFS.h"
 #include <cstring>
 
 namespace
@@ -92,6 +94,9 @@ void EngineConfig::LoadUserState()
         return;
     }
 #endif
+    // Nothing saved yet: what the config holds now is the baseline SaveUserStateIfSettled compares to.
+    m_savedUserState = BuildUserState( nullptr, nullptr );
+    m_seenUserState = m_savedUserState;
     Path userPath( m_userStatePath, true );
     if( !userPath.Exists )
     {
@@ -119,6 +124,8 @@ void EngineConfig::LoadUserState()
         }
     }
     OnLoadConfig( Root );
+    m_savedUserState = BuildUserState( nullptr, nullptr );
+    m_seenUserState = m_savedUserState;
 }
 
 
@@ -128,18 +135,69 @@ void EngineConfig::SaveUserState()
     {
         return;
     }
-    OnSave( Root );
+    WriteUserState( BuildUserState( nullptr, nullptr ) );
+}
+
+
+bool EngineConfig::SaveUserStateIfSettled( const WindowMode* InMode, const int* InDisplay )
+{
+    if( AutomationRunner::IsUnattendedRun() )
+    {
+        return false;
+    }
+    json user = BuildUserState( InMode, InDisplay );
+    if( user == m_savedUserState )
+    {
+        m_seenUserState = std::move( user );
+        return false;
+    }
+    // Changed: wait for one call without a further change.
+    if( user != m_seenUserState )
+    {
+        m_seenUserState = std::move( user );
+        return false;
+    }
+    return WriteUserState( user );
+}
+
+
+json EngineConfig::BuildUserState( const WindowMode* InMode, const int* InDisplay )
+{
+    // From a copy: a check leaves Root as it is.
+    json root = Root;
+    OnSave( root );
     json user = json::object();
     for( const char* key : kUserKeys )
     {
-        if( Root.contains( key ) )
+        if( root.contains( key ) )
         {
-            user[key] = Root[key];
+            user[key] = root[key];
         }
     }
-    // File::Write creates missing directories through the VFS (user:// paths resolve there).
-    File userFile( Path( m_userStatePath, true ) );
-    userFile.Write( user.dump( 4 ) );
+    if( InMode )
+    {
+        user["Window"]["Mode"] = ToString( *InMode );
+    }
+    if( InDisplay )
+    {
+        user["Window"]["Display"] = *InDisplay;
+    }
+    return user;
+}
+
+
+bool EngineConfig::WriteUserState( const json& InUser )
+{
+    // WriteText creates missing directories through the VFS (user:// paths resolve there). A failed
+    // write isn't recorded as saved, so the next check tries again.
+    if( !VFS::Get().WriteText( Path( m_userStatePath, true ), InUser.dump( 4 ) ) )
+    {
+        YIKES( "EngineConfig: can't write " + m_userStatePath );
+        return false;
+    }
+    m_savedUserState = InUser;
+    m_seenUserState = InUser;
+    return true;
 }
 
 

@@ -73,6 +73,7 @@
 #include "Resource/CookedAssets.h"
 #include "Profiling/FrameStats.h"
 #include "Jobs/BackgroundLane.h"
+#include "Jobs/ThreadMode.h"
 #include "Events/PlatformEvents.h"
 #include "Scripting/ScriptEngine.h"
 #include "Core/Assert.h"
@@ -102,6 +103,7 @@ namespace
     // game from any working directory without --pak.
     std::string FindShippedPak()
     {
+#if USING( ME_PLATFORM_WINDOWS ) || USING( ME_PLATFORM_MACOS ) || USING( ME_PLATFORM_LINUX )
         std::string pak;
         if( char* base = SDL_GetBasePath() )
         {
@@ -110,11 +112,16 @@ namespace
         }
         std::error_code error;
         return !pak.empty() && std::filesystem::is_regular_file( pak, error ) ? pak : std::string();
+#else
+#error "FindShippedPak: where does a shipped build keep its pak on this platform?"
+#endif
     }
 
 
+#if !USING( ME_HEADLESS ) && ( USING( ME_PLATFORM_WIN64 ) || USING( ME_PLATFORM_MACOS ) || USING( ME_PLATFORM_LINUX ) )
     // The product's window/taskbar icon (Project Settings > Product > Icon); the engine's own
-    // stays when there is none. The cooker ships the icon's source bytes for this.
+    // stays when there is none. The cooker ships the icon's source bytes for this. Built where
+    // Engine::Init creates a desktop window, its only caller.
     void ApplyProductIcon( IWindow* InWindow )
     {
         const std::string& icon = ProjectSettings::Get().ProductIcon;
@@ -138,6 +145,7 @@ namespace
         InWindow->SetIcon( static_cast<const uint8_t*>( image->m_data ), static_cast<int>( image->m_width ), static_cast<int>( image->m_height ) );
         bimg::imageFree( image );
     }
+#endif
 }
 
 Engine& GetEngine()
@@ -177,10 +185,11 @@ void Engine::Init( Game* game )
 
     m_game = game;
     // --job-workers N: the frame's job workers, before anything starts them (the default is a
-    // worker per physical core but the main thread's; Jobs::JobSystem).
+    // worker per physical core but the main thread's; Jobs::JobSystem). 0: none, every job runs on
+    // the main thread. --no-threads (Jobs::IsNoThreads) starts no engine thread at all.
     if( CommandLine::Has( "--job-workers" ) )
     {
-        Jobs::JobSystem::SetDefaultWorkerCount( static_cast<uint32_t>( std::max( 1, CommandLine::GetInt( "--job-workers", 0 ) ) ) );
+        Jobs::JobSystem::SetDefaultWorkerCount( static_cast<uint32_t>( std::max( 0, CommandLine::GetInt( "--job-workers", 0 ) ) ) );
     }
     // --record-deps <file>: note every asset this run reads, for the cooker (written on exit).
     Cook::StartRecordingIfRequested();
@@ -209,6 +218,10 @@ void Engine::Init( Game* game )
     if( !Project::HasEmbeddedEngine() && Project::IsEngineDirectory( Project::GetEngineRoot() ) )
     {
         CLog::GetInstance().Log( CLog::LogType::Info, "Project: " + Project::GetRoot() + " (engine: " + Project::GetEngineRoot() + ")" );
+        if( Project::IgnoresEmbeddedEngine() )
+        {
+            CLog::GetInstance().Log( CLog::LogType::Warning, "Project: its own Engine/ isn't used; this executable runs the engine it was built from (" + Project::GetEngineRoot() + ")" );
+        }
     }
     if( Project::HasGameModule() && !Project::IsExecutableInProject() )
     {
@@ -239,7 +252,8 @@ void Engine::Init( Game* game )
 
     // Project settings load first: the product identity names the user:// root.
     ProjectSettings::Get().Load();
-#if !USING( ME_EDITOR ) && !USING( ME_TOOLS ) && ( USING( ME_PLATFORM_WIN64 ) || USING( ME_PLATFORM_MACOS ) || USING( ME_PLATFORM_LINUX ) )
+#if !USING( ME_EDITOR ) && !USING( ME_TOOLS )
+#if USING( ME_PLATFORM_WIN64 ) || USING( ME_PLATFORM_MACOS ) || USING( ME_PLATFORM_LINUX )
     // Shipped builds keep user state (Engine.cfg, saves, settings) in the OS per-user dir.
     // Unattended runs stay on the hermetic .tmp/User default, and SDL_GetPrefPath creates
     // the directory, so they must not even ask for it.
@@ -252,6 +266,11 @@ void Engine::Init( Game* game )
             SDL_free( prefPath );
         }
     }
+#elif USING( ME_PLATFORM_UWP )
+    // Keeps the default user root.
+#else
+#error "Engine::Init: where does a shipped build keep user state on this platform?"
+#endif
 #endif
     // --user-dir <folder>: user state for this run lives there (tests, two-launch flows). It also
     // opts an unattended run into the player's settings (see PlayerSettings).
@@ -437,12 +456,12 @@ void Engine::Init( Game* game )
             CLog::Log( CLog::LogType::Info, "Window: " + std::to_string( width ) + "x" + std::to_string( height ) + " to fit the display (unattended run)" );
         }
     }
-#endif
-
-#if USING( ME_PLATFORM_UWP )
+#elif USING( ME_PLATFORM_UWP )
     int WindowWidth = 1280;
     int WindowHeight = 720;
     GameWindow = new SDLWindow( "MitchEngine", ResizeFunc, 500, 300, Vector2( WindowWidth, WindowHeight ) );
+#else
+#error "Engine::Init: no game window for this platform"
 #endif
 #if USING( ME_EDITOR_WIN64 )
     GameWindow->SetBorderless( true );
@@ -459,6 +478,10 @@ void Engine::Init( Game* game )
 #elif USING( ME_PLATFORM_LINUX )
         settings.DisplayPtr = static_cast<SDLWindow*>( GameWindow )->GetDisplayPtr();
         settings.WindowType = static_cast<SDLWindow*>( GameWindow )->GetWindowType();
+#elif USING( ME_PLATFORM_WINDOWS ) || USING( ME_PLATFORM_MACOS )
+        // The window handle is all bgfx needs.
+#else
+#error "Engine::Init: no renderer window settings for this platform"
 #endif
         settings.InitialSize = engineConfig.WindowSize;
         // The render thread (Engine.cfg "RenderThread", --render-thread / --no-render-thread): on
@@ -480,7 +503,7 @@ void Engine::Init( Game* game )
             {
                 threaded = true;
             }
-            if( CommandLine::Has( "--no-render-thread" ) )
+            if( CommandLine::Has( "--no-render-thread" ) || Jobs::IsNoThreads() )
             {
                 threaded = false;
             }
@@ -678,6 +701,16 @@ int Engine::GetExitCode() const
 
 void Engine::Run()
 {
+    BeginRun();
+    while( Tick() )
+    {
+    }
+    EndRun();
+}
+
+
+void Engine::BeginRun()
+{
 #if USING( ME_TOOLS )
     // Hot reload: watch the asset trees and reimport/reload changed assets at frame start.
     AssetDatabase::Get().Refresh( { "Assets", "Engine/Assets" } );
@@ -729,585 +762,598 @@ void Engine::Run()
     m_fixedAccumulator = 0.0;
     // Ctrl+C / SIGTERM reach the loop below (QuitSignals.h); without scripting nothing installed it yet.
     QuitSignals::Install();
+}
 
-    // Game loop
-    forever
+
+bool Engine::Tick()
+{
+    OPTICK_FRAME( "MainLoop" );
+    const auto frameStartTime = std::chrono::steady_clock::now();
+    // Start this frame just in time for the GPU (FramePacer.h): the sleep comes before the
+    // window's messages and input are read, so the frame is made from input that much newer.
+    if( !m_hostPacesFrames )
     {
-        OPTICK_FRAME( "MainLoop" );
-        const auto frameStartTime = std::chrono::steady_clock::now();
-        // Start this frame just in time for the GPU (FramePacer.h): the sleep comes before the
-        // window's messages and input are read, so the frame is made from input that much newer.
-        {
-            OPTICK_EVENT( "Frame Pacing", Optick::Category::Wait );
-            m_framePacer.Wait();
-        }
-        // Where this frame's simulation starts, for the renderer's latency statistics.
-        NewRenderer->MarkFrameStart();
+        OPTICK_EVENT( "Frame Pacing", Optick::Category::Wait );
+        m_framePacer.Wait();
+    }
+    // Where this frame's simulation starts, for the renderer's latency statistics.
+    NewRenderer->MarkFrameStart();
 #if USING( ME_BASIC_PROFILER )
-        FrameProfile::GetInstance().Start();
+    FrameProfile::GetInstance().Start();
 #endif
-        // Check and call events
-        GameWindow->ParseMessageQueue();
-        // Ctrl+C / SIGTERM: through the same quit path as a closed window (QuitSignals.h).
-        if( QuitSignals::Requested() && !m_forceQuit )
-        {
-            CLog::Log( CLog::LogType::Info, std::string( "Engine: " ) + QuitSignals::Name() + " received; shutting down" );
-            Quit( true );
-        }
+    // Check and call events
+    GameWindow->ParseMessageQueue();
+    // Ctrl+C / SIGTERM: through the same quit path as a closed window (QuitSignals.h).
+    if( QuitSignals::Requested() && !m_forceQuit )
+    {
+        CLog::Log( CLog::LogType::Info, std::string( "Engine: " ) + QuitSignals::Name() + " received; shutting down" );
+        Quit( true );
+    }
 
-        if( GameWindow->ShouldClose() )
+    if( GameWindow->ShouldClose() )
+    {
+        if( m_forceQuit || m_game->OnQuitRequested() )
         {
-            if( m_forceQuit || m_game->OnQuitRequested() )
-            {
-                StopGame();
-                break;
-            }
-            GameWindow->CancelClose();
+            StopGame();
+            return false;
         }
+        GameWindow->CancelClose();
+    }
 
-        {
-            OPTICK_EVENT( "EventManager", Optick::Category::Cloth );
-            EventManager::GetInstance().FirePendingEvents();
-        }
-        // Console lines from the process driving this one (--control-stdin: the editor's PIE); its
-        // pipe closing quits.
-        if( m_control.IsActive() && m_control.Poll() && !m_forceQuit )
-        {
-            Quit( true );
-        }
-        // Network packets in (handshakes, commands, server reports) before the frame simulates.
-        Net->Receive( NetSeconds() );
+    {
+        OPTICK_EVENT( "EventManager", Optick::Category::Cloth );
+        EventManager::GetInstance().FirePendingEvents();
+    }
+    // Console lines from the process driving this one (--control-stdin: the editor's PIE); its
+    // pipe closing quits.
+    if( m_control.IsActive() && m_control.Poll() && !m_forceQuit )
+    {
+        Quit( true );
+    }
+    // Network packets in (handshakes, commands, server reports) before the frame simulates.
+    Net->Receive( NetSeconds() );
 
 #if USING( ME_TOOLS )
-        PollAssetChanges();
+    PollAssetChanges();
 #if USING( ME_SCRIPTING )
-        // A build that finished during a network session waits for it to end, unless the
-        // inspector's button asked for it; a failed one is still reported (ME-311).
-        ScriptEngine::PollReload( !m_scriptReloadGate.IsPaused() );
+    // A build that finished during a network session waits for it to end, unless the
+    // inspector's button asked for it; a failed one is still reported (ME-311).
+    ScriptEngine::PollReload( !m_scriptReloadGate.IsPaused() );
 #endif
 #endif
 
-        // Additive scenes whose background read finished join the world now (deterministic runs
-        // wait for them, so captures never depend on IO timing).
-        for( uint16_t loaded : m_fixedFrameDelta > 0.f ? m_sceneStreaming.Wait( *GameWorld ) : m_sceneStreaming.Pump( *GameWorld ) )
-        {
-            AdditiveSceneEvent loadedEvent;
-            loadedEvent.SceneId = loaded;
-            loadedEvent.Path = m_sceneStreaming.GetPath( loaded );
-            loadedEvent.Fire();
-        }
+    // Additive scenes whose background read finished join the world now (deterministic runs
+    // wait for them, so captures never depend on IO timing).
+    for( uint16_t loaded : m_fixedFrameDelta > 0.f ? m_sceneStreaming.Wait( *GameWorld ) : m_sceneStreaming.Pump( *GameWorld ) )
+    {
+        AdditiveSceneEvent loadedEvent;
+        loadedEvent.SceneId = loaded;
+        loadedEvent.Path = m_sceneStreaming.GetPath( loaded );
+        loadedEvent.Fire();
+    }
 
-        // Frame timing: clamp hitches (debugger breaks, loading) so the simulation never tries to
-        // catch up on seconds of backlog, then apply pause / time scale.
-        float frameSeconds = 0.f;
-        float scaledSeconds = 0.f;
-        // What the fixed steps get: the frame's time, except that a server catches up on a hitch past
-        // the clamp (up to NetServer::kMaxCatchUpSeconds). Its clients' commands for those ticks are
-        // waiting, and ticks it lost would read to them as their clocks running ahead (a resync each).
-        double fixedSeconds = 0.0;
+    // Frame timing: clamp hitches (debugger breaks, loading) so the simulation never tries to
+    // catch up on seconds of backlog, then apply pause / time scale.
+    float frameSeconds = 0.f;
+    float scaledSeconds = 0.f;
+    // What the fixed steps get: the frame's time, except that a server catches up on a hitch past
+    // the clamp (up to NetServer::kMaxCatchUpSeconds). Its clients' commands for those ticks are
+    // waiting, and ticks it lost would read to them as their clocks running ahead (a resync each).
+    double fixedSeconds = 0.0;
+    {
+        OPTICK_EVENT( "Clock" );
+        GameClock.Update();
+        frameSeconds = m_fixedFrameDelta > 0.f ? m_fixedFrameDelta : static_cast<float>( std::min( GameClock.GetDeltaSecondsPrecise(), static_cast<double>( m_maxFrameDelta ) ) );
+        if( m_automation.IsCaptureFrozen() )
         {
-            OPTICK_EVENT( "Clock" );
-            GameClock.Update();
-            frameSeconds = m_fixedFrameDelta > 0.f ? m_fixedFrameDelta : static_cast<float>( std::min( GameClock.GetDeltaSecondsPrecise(), static_cast<double>( m_maxFrameDelta ) ) );
-            if( m_automation.IsCaptureFrozen() )
-            {
-                // The requested screenshot arrives a frame or more later: hold time still until then,
-                // so the capture is the frame that was asked for, whatever the GPU's latency.
-                frameSeconds = 0.f;
-            }
-            if( m_isPaused )
-            {
-                // Step Frame advances exactly one fixed step while paused.
-                scaledSeconds = m_stepRequested ? m_fixedTimeStep : 0.f;
-                m_stepRequested = false;
-            }
-            else
-            {
-                scaledSeconds = frameSeconds * m_timeScale;
-            }
-            fixedSeconds = scaledSeconds;
-            if( Net->KeepsBacklog() && m_fixedFrameDelta <= 0.f && !m_isPaused && frameSeconds > 0.f )
-            {
-                fixedSeconds = std::min( GameClock.GetDeltaSecondsPrecise(), NetServer::kMaxCatchUpSeconds ) * m_timeScale;
-            }
-            DeltaTime = scaledSeconds;
-            UnscaledDeltaTime = frameSeconds;
-            updateContext.FixedDeltaTime = m_fixedTimeStep;
-            updateContext.BeginFrame( scaledSeconds, frameSeconds, m_timeScale, m_isPaused );
+            // The requested screenshot arrives a frame or more later: hold time still until then,
+            // so the capture is the frame that was asked for, whatever the GPU's latency.
+            frameSeconds = 0.f;
         }
+        if( m_isPaused )
+        {
+            // Step Frame advances exactly one fixed step while paused.
+            scaledSeconds = m_stepRequested ? m_fixedTimeStep : 0.f;
+            m_stepRequested = false;
+        }
+        else
+        {
+            scaledSeconds = frameSeconds * m_timeScale;
+        }
+        fixedSeconds = scaledSeconds;
+        if( Net->KeepsBacklog() && m_fixedFrameDelta <= 0.f && !m_isPaused && frameSeconds > 0.f )
+        {
+            fixedSeconds = std::min( GameClock.GetDeltaSecondsPrecise(), NetServer::kMaxCatchUpSeconds ) * m_timeScale;
+        }
+        DeltaTime = scaledSeconds;
+        UnscaledDeltaTime = frameSeconds;
+        updateContext.FixedDeltaTime = m_fixedTimeStep;
+        updateContext.BeginFrame( scaledSeconds, frameSeconds, m_timeScale, m_isPaused );
+    }
 
-        GetInput().Update();
+    GetInput().Update();
 #if USING( ME_EDITOR )
-        GetEditorInput().Update();
+    GetEditorInput().Update();
 #endif
 
-        {
+    {
 #if USING( ME_IMGUI )
-            {
-#if USING( ME_EDITOR )
-                Input& input = GetEditorInput();
-#else
-                Input& input = GetInput();
-#endif
-
-                ImGuiIO& io = ImGui::GetIO();
-                Vector2 mousePos = input.GetMousePosition();
-                if( io.ConfigFlags & ImGuiConfigFlags_ViewportsEnable )
-                {
-                    OPTICK_EVENT( "GetGlobalMousePosition" );
-                    // Multi-viewport mode: mouse position in OS absolute coordinates (io.MousePos is (0,0) when the mouse is on the upper-left of the primary monitor)
-                    mousePos = input.GetGlobalMousePosition();
-                }
-                m_frameRenderSettings.MousePosition = mousePos;
-                m_frameRenderSettings.WasLeftPressed = input.WasMouseButtonPressed( MouseButton::Left );
-                ImGui_ImplSDL2_NewFrame();
-
-                NewRenderer->BeginFrame( mousePos, ( input.IsMouseButtonDown( MouseButton::Left ) ? 0x01 : 0 )
-                    | ( input.IsMouseButtonDown( MouseButton::Right ) ? 0x02 : 0 )
-                    | ( input.IsMouseButtonDown( MouseButton::Middle ) ? 0x04 : 0 )
-                    , (int32_t)input.GetMouseScrollOffset().y
-                    , GameWindow->GetSize()
-                    , -1
-                    , Moonlight::RenderView::ImGuiMain );
-            }
-#endif
-
-            GameWorld->Simulate();
-
-            if( m_frameRenderSettings.PickCompleted )
-            {
-                PickingEvent evt;
-                evt.RawEntityID = m_frameRenderSettings.RequestedEntityID;
-                evt.Fire();
-                m_frameRenderSettings.RequestedEntityID = 0;
-                m_frameRenderSettings.PickCompleted = false;
-            }
-            
-
-        // F11: RenderDoc capture of the next frame (ME-61; a no-op unless RenderDoc is attached).
-        // Whichever of the editor and the playing game has the keyboard.
-        if( GetInput().WasKeyPressed( KeyCode::F11 )
-#if USING( ME_EDITOR )
-            || GetEditorInput().WasKeyPressed( KeyCode::F11 )
-#endif
-        )
         {
-            GetRenderer().CaptureRenderDocFrame();
+#if USING( ME_EDITOR )
+            Input& input = GetEditorInput();
+#else
+            Input& input = GetInput();
+#endif
+
+            ImGuiIO& io = ImGui::GetIO();
+            Vector2 mousePos = input.GetMousePosition();
+            if( io.ConfigFlags & ImGuiConfigFlags_ViewportsEnable )
+            {
+                OPTICK_EVENT( "GetGlobalMousePosition" );
+                // Multi-viewport mode: mouse position in OS absolute coordinates (io.MousePos is (0,0) when the mouse is on the upper-left of the primary monitor)
+                mousePos = input.GetGlobalMousePosition();
+            }
+            m_frameRenderSettings.MousePosition = mousePos;
+            m_frameRenderSettings.WasLeftPressed = input.WasMouseButtonPressed( MouseButton::Left );
+            ImGui_ImplSDL2_NewFrame();
+
+            NewRenderer->BeginFrame( mousePos, ( input.IsMouseButtonDown( MouseButton::Left ) ? 0x01 : 0 )
+                | ( input.IsMouseButtonDown( MouseButton::Right ) ? 0x02 : 0 )
+                | ( input.IsMouseButtonDown( MouseButton::Middle ) ? 0x04 : 0 )
+                , (int32_t)input.GetMouseScrollOffset().y
+                , GameWindow->GetSize()
+                , -1
+                , Moonlight::RenderView::ImGuiMain );
         }
+#endif
+
+        GameWorld->Simulate();
+
+        if( m_frameRenderSettings.PickCompleted )
+        {
+            PickingEvent evt;
+            evt.RawEntityID = m_frameRenderSettings.RequestedEntityID;
+            evt.Fire();
+            m_frameRenderSettings.RequestedEntityID = 0;
+            m_frameRenderSettings.PickCompleted = false;
+        }
+        
+
+    // F11: RenderDoc capture of the next frame (ME-61; a no-op unless RenderDoc is attached).
+    // Whichever of the editor and the playing game has the keyboard.
+    if( GetInput().WasKeyPressed( KeyCode::F11 )
+#if USING( ME_EDITOR )
+        || GetEditorInput().WasKeyPressed( KeyCode::F11 )
+#endif
+    )
+    {
+        GetRenderer().CaptureRenderDocFrame();
+    }
 
 #if ( USING( ME_PROFILING ) || USING( ME_EDITOR ) ) && !USING( ME_HEADLESS )
-        // F9: a profiler capture of the next frames (FrameCapture.h), whichever of the editor and
-        // the playing game has the keyboard. Game builds have it in Debug, Release and Profile.
-        FrameCapture::Update( GetInput().WasKeyPressed( KeyCode::F9 )
+    // F9: a profiler capture of the next frames (FrameCapture.h), whichever of the editor and
+    // the playing game has the keyboard. Game builds have it in Debug, Release and Profile.
+    FrameCapture::Update( GetInput().WasKeyPressed( KeyCode::F9 )
 #if USING( ME_EDITOR )
-            || GetEditorInput().WasKeyPressed( KeyCode::F9 )
+        || GetEditorInput().WasKeyPressed( KeyCode::F9 )
 #endif
-        );
+    );
 #endif
 
 #if !USING( ME_EDITOR ) && USING( ME_IMGUI )
-        if( GetInput().WasKeyPressed( KeyCode::F3 ) && !CommandLine::Has( "--no-debug-overlay" ) )
-        {
-            m_debugOverlayVisible = !m_debugOverlayVisible;
-        }
+    if( GetInput().WasKeyPressed( KeyCode::F3 ) && !CommandLine::Has( "--no-debug-overlay" ) )
+    {
+        m_debugOverlayVisible = !m_debugOverlayVisible;
+    }
 #endif
 #if !USING( ME_EDITOR )
-        // Alt+Enter: windowed <-> fullscreen (the saved fullscreen mode, borderless by default).
-        if( GetInput().WasKeyPressed( KeyCode::Enter ) && ( GetInput().IsKeyDown( KeyCode::LeftAlt ) || GetInput().IsKeyDown( KeyCode::RightAlt ) ) )
+    // Alt+Enter: windowed <-> fullscreen (the saved fullscreen mode, borderless by default).
+    if( GetInput().WasKeyPressed( KeyCode::Enter ) && ( GetInput().IsKeyDown( KeyCode::LeftAlt ) || GetInput().IsKeyDown( KeyCode::RightAlt ) ) )
+    {
+        if( GameWindow->GetWindowMode() == WindowMode::Windowed )
         {
-            if( GameWindow->GetWindowMode() == WindowMode::Windowed )
-            {
-                const WindowMode fullscreen = engineConfig.Mode == WindowMode::Fullscreen ? WindowMode::Fullscreen : WindowMode::Borderless;
-                GameWindow->SetWindowMode( fullscreen, engineConfig.FullscreenResolution );
-            }
-            else
-            {
-                GameWindow->SetWindowMode( WindowMode::Windowed, engineConfig.WindowSize );
-            }
+            const WindowMode fullscreen = engineConfig.Mode == WindowMode::Fullscreen ? WindowMode::Fullscreen : WindowMode::Borderless;
+            GameWindow->SetWindowMode( fullscreen, engineConfig.FullscreenResolution );
         }
+        else
+        {
+            GameWindow->SetWindowMode( WindowMode::Windowed, engineConfig.WindowSize );
+        }
+    }
 #endif
 #if USING( ME_GAME_TOOLS )
-        if( m_debugOverlayVisible )
+    if( m_debugOverlayVisible )
+    {
+        m_debugTools.Render();
+    }
+#endif
+
+        Terrains->Update( updateContext );
+
+        // Fixed-step simulation (physics, deterministic gameplay): zero or more steps per frame.
         {
-            m_debugTools.Render();
+            OPTICK_EVENT( "FixedUpdate" );
+            ME_FRAMEPROFILE_SCOPED( "Physics", ProfileCategory::Physics );
+            ME_STAT_SCOPE( "Fixed Update" );
+            // A networked client time-dilates (NET-2): ticks keep their length but come up to 5%
+            // faster or slower, holding its commands just ahead of the server.
+            m_fixedAccumulator += fixedSeconds * Net->GetClockScale();
+            if( Net->KeepsBacklog() && m_fixedAccumulator > NetServer::kMaxCatchUpSeconds )
+            {
+                // A server keeps at most kMaxCatchUpSeconds of backlog (it can't keep up, or a hitch
+                // ran past it): the rest is lost, in whole steps (a match replay notes them, ME-316).
+                const double lost = std::ceil( ( m_fixedAccumulator - NetServer::kMaxCatchUpSeconds ) / m_fixedTimeStep );
+                m_fixedAccumulator -= lost * m_fixedTimeStep;
+                Net->NoteDroppedTicks( static_cast<uint32_t>( lost ) );
+            }
+            int steps = 0;
+            const auto stepsStartTime = std::chrono::steady_clock::now();
+            while( m_fixedAccumulator >= m_fixedTimeStep && steps < m_maxFixedStepsPerFrame )
+            {
+                updateContext.IsFixedStepActive = true;
+                // Gameplay in a step sees each press and release once, whatever the frame rate.
+                GetInput().BeginFixedStep();
+                // The local player's networked actions (NET-6) into the tick's command, with
+                // this step's edges (a tap between ticks still counts once). A client sends
+                // it; offline it's C#'s Net.LocalCommand (the layout follows the map's hot
+                // reloads until a session, or an offline recording (ME-215: one layout per
+                // replay file), fixes it). A server has no local player.
+                // The game world's SingletonInput (ME-297): a second world samples into its own.
+                SingletonInput& worldInput = GameWorld->Singleton<SingletonInput>();
+                if( !Net->IsActive() && !Net->IsRecordingOffline() )
+                {
+                    worldInput.RefreshCommandLayout( GetInput() );
+                }
+                if( worldInput.HasCommandLayout() && !Net->IsServer() )
+                {
+                    InputCommand command;
+                    worldInput.SampleCommand( GetInput(), command );
+                    worldInput.RecordLocalCommand( command );
+                    if( Net->IsClient() )
+                    {
+                        Net->SetLocalCommand( command );
+                    }
+                }
+                else
+                {
+                    // Nothing sampled (nothing networked any more, or the server): Net.LocalCommand
+                    // reads invalid rather than the last command.
+                    worldInput.ClearLocalCommand();
+                }
+                // A server catching up after a hitch measures its clients' slack against where
+                // it will be, not against this step (NetServer caps it at kMaxCatchUpSeconds).
+                Net->BeginTick( static_cast<uint32_t>( m_fixedAccumulator / m_fixedTimeStep ) - 1u );
+                GameWorld->FixedUpdateLoadedCores( updateContext );
+                if( Scripts )
+                {
+                    Scripts->FixedUpdate( updateContext );
+                }
+                m_game->OnFixedUpdate( updateContext );
+                GetInput().EndFixedStep();
+                // Gameplay applied its forces; now the world steps.
+                Physics->FixedUpdate( updateContext );
+                Physics2D->FixedUpdate( updateContext );
+                Net->EndTick( NetSeconds() );
+                updateContext.IsFixedStepActive = false;
+                GameWorld->Simulate();
+                m_fixedAccumulator -= m_fixedTimeStep;
+                ++steps;
+            }
+            if( steps == 0 && scaledSeconds <= 0.0 )
+            {
+                // Paused: presses made now shouldn't fire once the simulation resumes.
+                GetInput().DiscardFixedStepEdges();
+            }
+            if( steps == m_maxFixedStepsPerFrame && m_fixedAccumulator >= m_fixedTimeStep )
+            {
+                // Too far behind: drop the backlog rather than spiral. A server catches up instead
+                // (after a hitch, every client's commands are waiting), but only while its steps run
+                // faster than the time they cover: one that can't keep up would only hold its
+                // clients' clocks ahead of what it simulates (their input latency) by the backlog.
+                const double stepsSeconds = std::chrono::duration<double>( std::chrono::steady_clock::now() - stepsStartTime ).count();
+                if( !Net->KeepsBacklog() || ( m_fixedFrameDelta <= 0.f && stepsSeconds > steps * static_cast<double>( m_fixedTimeStep ) ) )
+                {
+                    Net->NoteDroppedTicks( static_cast<uint32_t>( m_fixedAccumulator / m_fixedTimeStep ) );
+                    m_fixedAccumulator = std::fmod( m_fixedAccumulator, static_cast<double>( m_fixedTimeStep ) );
+                }
+            }
+            updateContext.InterpolationAlpha = static_cast<float>( m_fixedAccumulator / m_fixedTimeStep );
+
+            // Interpolated body poses land before gameplay reads them (cameras following bodies).
+            Physics->Update( updateContext );
+            Physics2D->Update( updateContext );
+            // Replicated entities land after local physics poses, before gameplay reads them.
+            Net->WriteInterpolated( scaledSeconds );
         }
-#endif
 
+        // Update Loaded Cores
+        {
+            ME_FRAMEPROFILE_SCOPED( "Game Cores", ProfileCategory::Game );
+            ME_STAT_SCOPE( "Scene Cores" );
+            GameWorld->UpdateLoadedCores( updateContext );
+            if( Scripts )
+            {
+                Scripts->Update( updateContext );
+            }
+            GameWorld->Simulate();
+        }
+
+        // Update Cameras
+        {
+            OPTICK_EVENT( "SceneNodes->Update" );
+            ME_FRAMEPROFILE_SCOPED( "SceneNodes", ProfileCategory::UI );
+            ME_STAT_SCOPE( "Scene Graph" );
+            SceneNodes->Update( updateContext );
+        }
+
+        // Update Game Application
+        {
+            ME_FRAMEPROFILE_SCOPED( "Game", ProfileCategory::Game );
+            ME_STAT_SCOPE( "Game Update" );
+            OPTICK_CATEGORY( "MainLoop::GameUpdate", Optick::Category::GameLogic );
+            m_game->OnUpdate( updateContext );
+            GameWorld->Simulate();
+        }
+
+        // Navigation (after gameplay set destinations, before animation reads agent motion)
+        {
+            ME_FRAMEPROFILE_SCOPED( "Navigation", ProfileCategory::Game );
+            ME_STAT_SCOPE( "Navigation" );
+            Navigation->Update( updateContext );
+        }
+
+        // Animation (after gameplay set its parameters, before render prep skins meshes)
+        {
+            ME_FRAMEPROFILE_SCOPED( "Animation", ProfileCategory::Game );
+            ME_STAT_SCOPE( "Animation" );
+            Animation->Update( updateContext );
+            Sequences->Update( updateContext );
+        }
+
+        // Late update: game cores' LateUpdate and scripts' OnLateUpdate, after navigation and
+        // animation moved things and before audio, particles and render prep read them (follow
+        // cameras, IK targets, props on bones render this frame).
+        {
+            OPTICK_EVENT( "LateUpdate" );
+            ME_FRAMEPROFILE_SCOPED( "Late Update", ProfileCategory::Game );
+            ME_STAT_SCOPE( "Late Update" );
+            GameWorld->LateUpdateLoadedCores( updateContext );
+            if( Scripts )
+            {
+                Scripts->LateUpdate( updateContext );
+            }
+            GameWorld->Simulate();
+        }
+
+        // ME-323 phase 3: a killcam plays into its replay world beside this one, and while it does
+        // that world is the one presented (cameras, render prep, the audio listener).
+        {
+            ME_FRAMEPROFILE_SCOPED( "Killcam", ProfileCategory::Game );
+            ME_STAT_SCOPE( "Killcam" );
+            UpdateKillcam( updateContext );
+        }
+
+        // NET-7: gameplay is done with the frame, so the predicted pawn is drawn where its
+        // smoothed correction puts it (render-only: undone after Render) for audio, cameras and
+        // render prep.
+        Net->BeginPresentation();
+
+        // Audio (after gameplay and animation moved this frame's listener and sources)
+        {
+            ME_STAT_SCOPE( "Audio" );
+            AudioThread->Update( updateContext );
+        }
+
+        // Particles (simulated before render prep so this frame's particles draw)
+        {
+            ME_FRAMEPROFILE_SCOPED( "Particles", ProfileCategory::Rendering );
+            ME_STAT_SCOPE( "Particles" );
+            Particles->Update( updateContext );
+            if( m_killcam.IsPlaying() )
+            {
+                // The game world's particles simulate on, out of sight (GPU systems still
+                // dispatch their step; only the draw is hidden).
+                for( Moonlight::ParticleBatch& batch : NewRenderer->GetParticleBatches() )
+                {
+                    batch.Instances.clear();
+                    batch.GpuInstanceCount = 0;
+                }
+            }
+        }
+
+        // UI Update
+        {
+            OPTICK_CATEGORY( "RmlUiCore::Update", Optick::Category::Rendering )
+            ME_FRAMEPROFILE_SCOPED( "UI", ProfileCategory::UI );
+            ME_STAT_SCOPE( "UI Update" );
+            if( RmlUi )
+            {
+                RmlUi->Update( updateContext );
+            }
+        }
+
+        // Finish background loads (GPU uploads) before this frame's render commands are built.
+        // Deterministic runs (--frame-time) wait for them, so captures never depend on IO timing.
+        if( m_fixedFrameDelta > 0.f )
+        {
+            ResourceCache::GetInstance().WaitForAsyncLoads();
+        }
+        else
+        {
+            ResourceCache::GetInstance().PumpAsyncLoads();
+        }
+        Model::ExpandPendingModels();
+
+        // Cameras and the engine's own late work (scene graph, listener, render and UI state)
+        {
+            OPTICK_EVENT( "EngineLateUpdate" );
+            ME_STAT_SCOPE( "Cameras" );
+            // ME-316: a replay viewer's free / follow / POV camera, over whatever the game placed.
+            m_netLaunch.UpdateReplayCamera( *Net, updateContext.GetUnscaledDeltaTime() );
+            Cameras->Update( updateContext );
+            SceneNodes->LateUpdate( updateContext );
+            Cameras->LateUpdate( updateContext );
+            LateUpdateKillcam( updateContext );
+            // ME-215: a replay heatmap over the ground, in every view (the editor's scene view too).
+            HeatmapOverlay::Get().Draw( *GameWorld );
+            AudioThread->LateUpdate( updateContext );
+#if !USING( ME_HEADLESS )
+            ModelRenderer->LateUpdate( updateContext );
+#endif
+        }
+
+        // Prepare commands after uploads and camera late updates: visibility and terrain
+        // bounds use this frame's camera snapshot, including cameras moved in LateUpdate.
+        {
+            ME_FRAMEPROFILE_SCOPED( "ModelRenderer", ProfileCategory::Rendering );
+            ME_STAT_SCOPE( "Render Prep" );
+            // Terrain also streams its colliders: a server keeps that. Mesh, sprite and text
+            // commands are for drawing, which a dedicated server doesn't (ME-286).
             Terrains->Update( updateContext );
-
-            // Fixed-step simulation (physics, deterministic gameplay): zero or more steps per frame.
-            {
-                OPTICK_EVENT( "FixedUpdate" );
-                ME_FRAMEPROFILE_SCOPED( "Physics", ProfileCategory::Physics );
-                ME_STAT_SCOPE( "Fixed Update" );
-                // A networked client time-dilates (NET-2): ticks keep their length but come up to 5%
-                // faster or slower, holding its commands just ahead of the server.
-                m_fixedAccumulator += fixedSeconds * Net->GetClockScale();
-                if( Net->KeepsBacklog() && m_fixedAccumulator > NetServer::kMaxCatchUpSeconds )
-                {
-                    // A server keeps at most kMaxCatchUpSeconds of backlog (it can't keep up, or a hitch
-                    // ran past it): the rest is lost, in whole steps (a match replay notes them, ME-316).
-                    const double lost = std::ceil( ( m_fixedAccumulator - NetServer::kMaxCatchUpSeconds ) / m_fixedTimeStep );
-                    m_fixedAccumulator -= lost * m_fixedTimeStep;
-                    Net->NoteDroppedTicks( static_cast<uint32_t>( lost ) );
-                }
-                int steps = 0;
-                const auto stepsStartTime = std::chrono::steady_clock::now();
-                while( m_fixedAccumulator >= m_fixedTimeStep && steps < m_maxFixedStepsPerFrame )
-                {
-                    updateContext.IsFixedStepActive = true;
-                    // Gameplay in a step sees each press and release once, whatever the frame rate.
-                    GetInput().BeginFixedStep();
-                    // The local player's networked actions (NET-6) into the tick's command, with
-                    // this step's edges (a tap between ticks still counts once). A client sends
-                    // it; offline it's C#'s Net.LocalCommand (the layout follows the map's hot
-                    // reloads until a session, or an offline recording (ME-215: one layout per
-                    // replay file), fixes it). A server has no local player.
-                    // The game world's SingletonInput (ME-297): a second world samples into its own.
-                    SingletonInput& worldInput = GameWorld->Singleton<SingletonInput>();
-                    if( !Net->IsActive() && !Net->IsRecordingOffline() )
-                    {
-                        worldInput.RefreshCommandLayout( GetInput() );
-                    }
-                    if( worldInput.HasCommandLayout() && !Net->IsServer() )
-                    {
-                        InputCommand command;
-                        worldInput.SampleCommand( GetInput(), command );
-                        worldInput.RecordLocalCommand( command );
-                        if( Net->IsClient() )
-                        {
-                            Net->SetLocalCommand( command );
-                        }
-                    }
-                    else
-                    {
-                        // Nothing sampled (nothing networked any more, or the server): Net.LocalCommand
-                        // reads invalid rather than the last command.
-                        worldInput.ClearLocalCommand();
-                    }
-                    // A server catching up after a hitch measures its clients' slack against where
-                    // it will be, not against this step (NetServer caps it at kMaxCatchUpSeconds).
-                    Net->BeginTick( static_cast<uint32_t>( m_fixedAccumulator / m_fixedTimeStep ) - 1u );
-                    GameWorld->FixedUpdateLoadedCores( updateContext );
-                    if( Scripts )
-                    {
-                        Scripts->FixedUpdate( updateContext );
-                    }
-                    m_game->OnFixedUpdate( updateContext );
-                    GetInput().EndFixedStep();
-                    // Gameplay applied its forces; now the world steps.
-                    Physics->FixedUpdate( updateContext );
-                    Physics2D->FixedUpdate( updateContext );
-                    Net->EndTick( NetSeconds() );
-                    updateContext.IsFixedStepActive = false;
-                    GameWorld->Simulate();
-                    m_fixedAccumulator -= m_fixedTimeStep;
-                    ++steps;
-                }
-                if( steps == 0 && scaledSeconds <= 0.0 )
-                {
-                    // Paused: presses made now shouldn't fire once the simulation resumes.
-                    GetInput().DiscardFixedStepEdges();
-                }
-                if( steps == m_maxFixedStepsPerFrame && m_fixedAccumulator >= m_fixedTimeStep )
-                {
-                    // Too far behind: drop the backlog rather than spiral. A server catches up instead
-                    // (after a hitch, every client's commands are waiting), but only while its steps run
-                    // faster than the time they cover: one that can't keep up would only hold its
-                    // clients' clocks ahead of what it simulates (their input latency) by the backlog.
-                    const double stepsSeconds = std::chrono::duration<double>( std::chrono::steady_clock::now() - stepsStartTime ).count();
-                    if( !Net->KeepsBacklog() || ( m_fixedFrameDelta <= 0.f && stepsSeconds > steps * static_cast<double>( m_fixedTimeStep ) ) )
-                    {
-                        Net->NoteDroppedTicks( static_cast<uint32_t>( m_fixedAccumulator / m_fixedTimeStep ) );
-                        m_fixedAccumulator = std::fmod( m_fixedAccumulator, static_cast<double>( m_fixedTimeStep ) );
-                    }
-                }
-                updateContext.InterpolationAlpha = static_cast<float>( m_fixedAccumulator / m_fixedTimeStep );
-
-                // Interpolated body poses land before gameplay reads them (cameras following bodies).
-                Physics->Update( updateContext );
-                Physics2D->Update( updateContext );
-                // Replicated entities land after local physics poses, before gameplay reads them.
-                Net->WriteInterpolated( scaledSeconds );
-            }
-
-            // Update Loaded Cores
-            {
-                ME_FRAMEPROFILE_SCOPED( "Game Cores", ProfileCategory::Game );
-                ME_STAT_SCOPE( "Scene Cores" );
-                GameWorld->UpdateLoadedCores( updateContext );
-                if( Scripts )
-                {
-                    Scripts->Update( updateContext );
-                }
-                GameWorld->Simulate();
-            }
-
-            // Update Cameras
-            {
-                OPTICK_EVENT( "SceneNodes->Update" );
-                ME_FRAMEPROFILE_SCOPED( "SceneNodes", ProfileCategory::UI );
-                ME_STAT_SCOPE( "Scene Graph" );
-                SceneNodes->Update( updateContext );
-            }
-
-            // Update Game Application
-            {
-                ME_FRAMEPROFILE_SCOPED( "Game", ProfileCategory::Game );
-                ME_STAT_SCOPE( "Game Update" );
-                OPTICK_CATEGORY( "MainLoop::GameUpdate", Optick::Category::GameLogic );
-                m_game->OnUpdate( updateContext );
-                GameWorld->Simulate();
-            }
-
-            // Navigation (after gameplay set destinations, before animation reads agent motion)
-            {
-                ME_FRAMEPROFILE_SCOPED( "Navigation", ProfileCategory::Game );
-                ME_STAT_SCOPE( "Navigation" );
-                Navigation->Update( updateContext );
-            }
-
-            // Animation (after gameplay set its parameters, before render prep skins meshes)
-            {
-                ME_FRAMEPROFILE_SCOPED( "Animation", ProfileCategory::Game );
-                ME_STAT_SCOPE( "Animation" );
-                Animation->Update( updateContext );
-                Sequences->Update( updateContext );
-            }
-
-            // Late update: game cores' LateUpdate and scripts' OnLateUpdate, after navigation and
-            // animation moved things and before audio, particles and render prep read them (follow
-            // cameras, IK targets, props on bones render this frame).
-            {
-                OPTICK_EVENT( "LateUpdate" );
-                ME_FRAMEPROFILE_SCOPED( "Late Update", ProfileCategory::Game );
-                ME_STAT_SCOPE( "Late Update" );
-                GameWorld->LateUpdateLoadedCores( updateContext );
-                if( Scripts )
-                {
-                    Scripts->LateUpdate( updateContext );
-                }
-                GameWorld->Simulate();
-            }
-
-            // ME-323 phase 3: a killcam plays into its replay world beside this one, and while it does
-            // that world is the one presented (cameras, render prep, the audio listener).
-            {
-                ME_FRAMEPROFILE_SCOPED( "Killcam", ProfileCategory::Game );
-                ME_STAT_SCOPE( "Killcam" );
-                UpdateKillcam( updateContext );
-            }
-
-            // NET-7: gameplay is done with the frame, so the predicted pawn is drawn where its
-            // smoothed correction puts it (render-only: undone after Render) for audio, cameras and
-            // render prep.
-            Net->BeginPresentation();
-
-            // Audio (after gameplay and animation moved this frame's listener and sources)
-            {
-                ME_STAT_SCOPE( "Audio" );
-                AudioThread->Update( updateContext );
-            }
-
-            // Particles (simulated before render prep so this frame's particles draw)
-            {
-                ME_FRAMEPROFILE_SCOPED( "Particles", ProfileCategory::Rendering );
-                ME_STAT_SCOPE( "Particles" );
-                Particles->Update( updateContext );
-                if( m_killcam.IsPlaying() )
-                {
-                    // The game world's particles simulate on, out of sight (GPU systems still
-                    // dispatch their step; only the draw is hidden).
-                    for( Moonlight::ParticleBatch& batch : NewRenderer->GetParticleBatches() )
-                    {
-                        batch.Instances.clear();
-                        batch.GpuInstanceCount = 0;
-                    }
-                }
-            }
-
-            // UI Update
-            {
-                OPTICK_CATEGORY( "RmlUiCore::Update", Optick::Category::Rendering )
-                ME_FRAMEPROFILE_SCOPED( "UI", ProfileCategory::UI );
-                ME_STAT_SCOPE( "UI Update" );
-                if( RmlUi )
-                {
-                    RmlUi->Update( updateContext );
-                }
-            }
-
-            // Finish background loads (GPU uploads) before this frame's render commands are built.
-            // Deterministic runs (--frame-time) wait for them, so captures never depend on IO timing.
-            if( m_fixedFrameDelta > 0.f )
-            {
-                ResourceCache::GetInstance().WaitForAsyncLoads();
-            }
-            else
-            {
-                ResourceCache::GetInstance().PumpAsyncLoads();
-            }
-            Model::ExpandPendingModels();
-
-            // Cameras and the engine's own late work (scene graph, listener, render and UI state)
-            {
-                OPTICK_EVENT( "EngineLateUpdate" );
-                ME_STAT_SCOPE( "Cameras" );
-                // ME-316: a replay viewer's free / follow / POV camera, over whatever the game placed.
-                m_netLaunch.UpdateReplayCamera( *Net, updateContext.GetUnscaledDeltaTime() );
-                Cameras->Update( updateContext );
-                SceneNodes->LateUpdate( updateContext );
-                Cameras->LateUpdate( updateContext );
-                LateUpdateKillcam( updateContext );
-                // ME-215: a replay heatmap over the ground, in every view (the editor's scene view too).
-                HeatmapOverlay::Get().Draw( *GameWorld );
-                AudioThread->LateUpdate( updateContext );
 #if !USING( ME_HEADLESS )
-                ModelRenderer->LateUpdate( updateContext );
-#endif
-            }
-
-            // Prepare commands after uploads and camera late updates: visibility and terrain
-            // bounds use this frame's camera snapshot, including cameras moved in LateUpdate.
+            ModelRenderer->Update( updateContext );
+            // Only the presented world's prepares anything (RenderCore::SetPresented): a kept replay
+            // world's between killcams only empties its commands, once.
+            if( RenderCore* replay = m_killcam.GetKeptWorld() ? m_killcam.GetKeptWorld()->GetCore<RenderCore>() : nullptr )
             {
-                ME_FRAMEPROFILE_SCOPED( "ModelRenderer", ProfileCategory::Rendering );
-                ME_STAT_SCOPE( "Render Prep" );
-                // Terrain also streams its colliders: a server keeps that. Mesh, sprite and text
-                // commands are for drawing, which a dedicated server doesn't (ME-286).
-                Terrains->Update( updateContext );
-#if !USING( ME_HEADLESS )
-                ModelRenderer->Update( updateContext );
-                // Only the presented world's prepares anything (RenderCore::SetPresented): a kept replay
-                // world's between killcams only empties its commands, once.
-                if( RenderCore* replay = m_killcam.GetKeptWorld() ? m_killcam.GetKeptWorld()->GetCore<RenderCore>() : nullptr )
-                {
-                    replay->Update( updateContext );
-                }
-#endif
+                replay->Update( updateContext );
             }
+#endif
+        }
 
-            // Render
-            {
-                OPTICK_EVENT( "Render" );
-                m_game->PreRender();
+        // Render
+        {
+            OPTICK_EVENT( "Render" );
+            m_game->PreRender();
 #if !USING( ME_EDITOR )
-                EditorCamera.OutputSize = GetWindow()->GetSize();
+            EditorCamera.OutputSize = GetWindow()->GetSize();
 #if USING( ME_IMGUI )
-                // PLAY-10: ~ opens the developer console.
-                DevConsole::Get().UpdateAndDraw( GetInput().WasKeyPressed( KeyCode::Tilde ) );
+            // PLAY-10: ~ opens the developer console.
+            DevConsole::Get().UpdateAndDraw( GetInput().WasKeyPressed( KeyCode::Tilde ) );
 #if USING( ME_DEBUG_PANELS )
-                // F4: the debug panels overlay, the panels any code registered (DebugPanels.h).
-                DebugPanels::Get().UpdateAndDraw( GetInput().WasKeyPressed( KeyCode::F4 ) );
+            // F4: the debug panels overlay, the panels any code registered (DebugPanels.h).
+            DebugPanels::Get().UpdateAndDraw( GetInput().WasKeyPressed( KeyCode::F4 ) );
 #endif
-                // ME-316: the replay viewer's windows while Player --replay plays.
-                m_netLaunch.DrawReplayControls( *Net );
-                // NET-7: the Net Debugger (--net-debugger, console "net debugger") for a client session.
-                m_netLaunch.DrawNetDebugger( *Net );
-                if( CommandLine::Has( "--budget-hud" ) )
-                {
-                    // Top right. ImGui positions are in screen space (multi-viewport), so offset from the window.
-                    ImGuiViewport* viewport = ImGui::GetMainViewport();
-                    HardwareBudget::Get().DrawOverlay( ImGui::GetForegroundDrawList( viewport ), viewport->Pos.x + viewport->Size.x - 10.f, viewport->Pos.y + 10.f, false, true );
-                }
+            // ME-316: the replay viewer's windows while Player --replay plays.
+            m_netLaunch.DrawReplayControls( *Net );
+            // NET-7: the Net Debugger (--net-debugger, console "net debugger") for a client session.
+            m_netLaunch.DrawNetDebugger( *Net );
+            if( CommandLine::Has( "--budget-hud" ) )
+            {
+                // Top right. ImGui positions are in screen space (multi-viewport), so offset from the window.
+                ImGuiViewport* viewport = ImGui::GetMainViewport();
+                HardwareBudget::Get().DrawOverlay( ImGui::GetForegroundDrawList( viewport ), viewport->Pos.x + viewport->Size.x - 10.f, viewport->Pos.y + 10.f, false, true );
+            }
 #endif
 #if USING( ME_BASIC_PROFILER )
-                if( m_debugOverlayVisible )
-                {
-                    FrameProfile::GetInstance().Render( { GameWindow->GetClientPosition().x + 10.f, ( GameWindow->GetClientPosition().y + GameWindow->GetClientSize().y - FrameProfile::kMinProfilerSize - 10.f ) }, { GameWindow->GetClientSize().x - 20, (float)FrameProfile::kMinProfilerSize } );
-                }
-#endif
-#endif
-                ME_FRAMEPROFILE_START( "Render", ProfileCategory::Rendering );
-                {
-                    ME_STAT_SCOPE( "Render Submit" );
-                    NewRenderer->Render( EditorCamera, m_frameRenderSettings );
-                }
-                {
-                    // What this frame waited for decides when the next one starts.
-                    FrameStats::RenderStats& renderStats = FrameStats::Get().GetRenderStats();
-                    FramePacer::Input pacing;
-                    pacing.Threaded = NewRenderer->IsThreaded();
-                    pacing.SubmitAge = renderStats.SubmitAgeMilliseconds;
-                    pacing.Work = renderStats.FrameWorkMilliseconds;
-                    pacing.Gpu = renderStats.GpuMilliseconds;
-                    pacing.BackendCpu = renderStats.BackendCpuMilliseconds;
-                    pacing.BackendBlocked = renderStats.BackendBlockedMilliseconds;
-                    pacing.VSync = NewRenderer->IsVSyncEnabled();
-                    m_framePacer.Update( pacing );
-                    renderStats.PacingDelayMilliseconds = m_framePacer.GetSleptMilliseconds();
-                    // --frame-pacing-ab N: the pacer off and on in turns of N frames, starting off, so
-                    // one run's frame log holds both (its latency columns only compare within a run).
-                    static const int s_pacingTurn = CommandLine::GetInt( "--frame-pacing-ab", 0 );
-                    if( s_pacingTurn > 0 )
-                    {
-                        static const FramePacer::Mode s_pacedMode = m_framePacer.GetMode();
-                        static int s_pacingFrame = 0;
-                        m_framePacer.SetMode( ( s_pacingFrame++ / s_pacingTurn ) % 2 == 0 ? FramePacer::Mode::Off : s_pacedMode );
-                    }
-                }
-                ME_FRAMEPROFILE_STOP( "Render" );
-                DebugDraw::EndFrame( updateContext.GetUnscaledDeltaTime() );
-                m_game->PostRender();
-            }
-            Net->EndPresentation();
-            FrameStats::Get().EndFrame( std::chrono::duration<double, std::milli>( std::chrono::steady_clock::now() - frameStartTime ).count() );
-            HardwareBudget::Get().Update();
-            PlayerSettings::Get().Update();
-            // Playtime, and a queued save-game load (it replaces the scene, so never mid-frame).
-            SaveGames::Get().Update( updateContext.GetUnscaledDeltaTime() );
-            LoadingScreen::Get().Update( updateContext.GetUnscaledDeltaTime() );
-
-            if( m_automation.IsActive() )
+            if( m_debugOverlayVisible )
             {
-                const double frameMs = std::chrono::duration<double, std::milli>( std::chrono::steady_clock::now() - frameStartTime ).count();
-                if( m_automation.OnFrameEnd( *NewRenderer, frameMs ) )
+                FrameProfile::GetInstance().Render( { GameWindow->GetClientPosition().x + 10.f, ( GameWindow->GetClientPosition().y + GameWindow->GetClientSize().y - FrameProfile::kMinProfilerSize - 10.f ) }, { GameWindow->GetClientSize().x - 20, (float)FrameProfile::kMinProfilerSize } );
+            }
+#endif
+#endif
+            ME_FRAMEPROFILE_START( "Render", ProfileCategory::Rendering );
+            {
+                ME_STAT_SCOPE( "Render Submit" );
+                NewRenderer->Render( EditorCamera, m_frameRenderSettings );
+            }
+            {
+                // What this frame waited for decides when the next one starts.
+                FrameStats::RenderStats& renderStats = FrameStats::Get().GetRenderStats();
+                FramePacer::Input pacing;
+                pacing.Threaded = NewRenderer->IsThreaded();
+                pacing.SubmitAge = renderStats.SubmitAgeMilliseconds;
+                pacing.Work = renderStats.FrameWorkMilliseconds;
+                pacing.Gpu = renderStats.GpuMilliseconds;
+                pacing.BackendCpu = renderStats.BackendCpuMilliseconds;
+                pacing.BackendBlocked = renderStats.BackendBlockedMilliseconds;
+                pacing.VSync = NewRenderer->IsVSyncEnabled();
+                m_framePacer.Update( pacing );
+                renderStats.PacingDelayMilliseconds = m_framePacer.GetSleptMilliseconds();
+                // --frame-pacing-ab N: the pacer off and on in turns of N frames, starting off, so
+                // one run's frame log holds both (its latency columns only compare within a run).
+                static const int s_pacingTurn = CommandLine::GetInt( "--frame-pacing-ab", 0 );
+                if( s_pacingTurn > 0 )
                 {
-                    StopGame();
-                    break;
+                    static const FramePacer::Mode s_pacedMode = m_framePacer.GetMode();
+                    static int s_pacingFrame = 0;
+                    m_framePacer.SetMode( ( s_pacingFrame++ / s_pacingTurn ) % 2 == 0 ? FramePacer::Mode::Off : s_pacedMode );
                 }
             }
-            // A session that couldn't start, or a server whose last client went (--net-exit-when-empty).
-            if( m_netLaunch.Update( *Net ) )
+            ME_FRAMEPROFILE_STOP( "Render" );
+            DebugDraw::EndFrame( updateContext.GetUnscaledDeltaTime() );
+            m_game->PostRender();
+        }
+        Net->EndPresentation();
+        FrameStats::Get().EndFrame( std::chrono::duration<double, std::milli>( std::chrono::steady_clock::now() - frameStartTime ).count() );
+        HardwareBudget::Get().Update();
+        PlayerSettings::Get().Update();
+        // WEB-14: the window's placement and mode, saved once they hold still, not only at exit.
+        SaveUserStateWhenSettled();
+        // Playtime, and a queued save-game load (it replaces the scene, so never mid-frame).
+        SaveGames::Get().Update( updateContext.GetUnscaledDeltaTime() );
+        LoadingScreen::Get().Update( updateContext.GetUnscaledDeltaTime() );
+
+        if( m_automation.IsActive() )
+        {
+            const double frameMs = std::chrono::duration<double, std::milli>( std::chrono::steady_clock::now() - frameStartTime ).count();
+            if( m_automation.OnFrameEnd( *NewRenderer, frameMs ) )
             {
                 StopGame();
-                break;
+                return false;
             }
-
-#if USING( ME_BASIC_PROFILER )
-            // This makes the profiler overview data to be delayed for a frame, but takes the renderer into account.
-            {
-                static float fpsTime = 0;
-                fpsTime += frameSeconds;
-                if( fpsTime > 1.f )
-                {
-                    FrameProfile::GetInstance().Dump();
-                    fpsTime -= 1.f;
-                }
-            }
-#endif
-
-#if USING( ME_BASIC_PROFILER )
-            FrameProfile::GetInstance().End( frameSeconds );
-#endif
-            GetInput().PostUpdate();
-#if USING ( ME_EDITOR )
-            GetEditorInput().PostUpdate();
-#endif
         }
-        ResourceCache::GetInstance().Dump();
-
-        if( !m_deferredSubsystemsStarted )
+        // A session that couldn't start, or a server whose last client went (--net-exit-when-empty).
+        if( m_netLaunch.Update( *Net ) )
         {
-            // After the first frame, so the window shows up without waiting for them.
-            m_deferredSubsystemsStarted = true;
-            GameWindow->InitDeferredSubsystems();
+            StopGame();
+            return false;
         }
 
-        // The client's packet of unconfirmed commands, once a frame.
-        Net->Flush( NetSeconds() );
-        LimitFrameRate( frameStartTime );
+#if USING( ME_BASIC_PROFILER )
+        // This makes the profiler overview data to be delayed for a frame, but takes the renderer into account.
+        {
+            static float fpsTime = 0;
+            fpsTime += frameSeconds;
+            if( fpsTime > 1.f )
+            {
+                FrameProfile::GetInstance().Dump();
+                fpsTime -= 1.f;
+            }
+        }
+#endif
+
+#if USING( ME_BASIC_PROFILER )
+        FrameProfile::GetInstance().End( frameSeconds );
+#endif
+        GetInput().PostUpdate();
+#if USING ( ME_EDITOR )
+        GetEditorInput().PostUpdate();
+#endif
+    }
+    ResourceCache::GetInstance().Dump();
+
+    if( !m_deferredSubsystemsStarted )
+    {
+        // After the first frame, so the window shows up without waiting for them.
+        m_deferredSubsystemsStarted = true;
+        GameWindow->InitDeferredSubsystems();
     }
 
+    // The client's packet of unconfirmed commands, once a frame.
+    Net->Flush( NetSeconds() );
+    // WEB-14: what this frame wrote under user:// reaches the platform's storage (natively nothing to do).
+    VFS::Get().FlushUserWrites();
+    if( !m_hostPacesFrames )
+    {
+        LimitFrameRate( frameStartTime );
+    }
+    return true;
+}
+
+
+void Engine::EndRun()
+{
     // The net report and goodbyes, while the world the session mirrors is still up.
     m_netLaunch.Shutdown( *Net, NetSeconds() );
     if( m_automation.IsActive() )
@@ -1332,6 +1378,7 @@ void Engine::Run()
         PlayerSettings::Get().Save();
     }
     SaveGames::Get().WaitForWrites();
+    VFS::Get().FlushUserWrites();
     Shutdown();
 }
 
@@ -1468,6 +1515,13 @@ void Engine::LogThreadInventory()
     const uint32_t workers = Jobs::JobSystem::Get().GetWorkerCount();
     const uint32_t background = Jobs::BackgroundLane::Get().GetThreadCount();
     const uint32_t loaders = ResourceCache::GetPoolThreadCount();
+    if( Jobs::IsNoThreads() )
+    {
+        // ME-447: the engine starts no thread of its own; these read 0 (Jobs::ThreadMode.h).
+        CLog::Log( CLog::LogType::Info, "Threads: main 1 only (no-threads mode): job workers " + std::to_string( workers ) + ", background " + std::to_string( background )
+            + ", resource loaders " + std::to_string( loaders ) + ", render thread " + std::to_string( NewRenderer && NewRenderer->IsThreaded() ? 1 : 0 ) );
+        return;
+    }
     uint32_t total = 1 + workers + background + loaders;
     std::string line = "Threads: main 1, job workers " + std::to_string( workers ) + ", background " + std::to_string( background )
         + ", resource loaders " + std::to_string( loaders );
@@ -1493,6 +1547,32 @@ void Engine::LogThreadInventory()
     line += " = " + std::to_string( total ) + " at most (" + std::to_string( std::thread::hardware_concurrency() ) + " hardware threads)";
     CLog::Log( CLog::LogType::Info, line );
 }
+
+
+void Engine::SaveUserStateWhenSettled()
+{
+#if !USING( ME_HEADLESS )
+    // Twice a second is enough to catch a window that stopped moving, and keeps it off every frame.
+    const auto now = std::chrono::steady_clock::now();
+    if( now < m_nextUserStateCheck )
+    {
+        return;
+    }
+    m_nextUserStateCheck = now + std::chrono::milliseconds( 500 );
+#if !USING( ME_EDITOR )
+    // The window's mode and display are the player's choice unless --window-mode set them (as at exit).
+    if( !m_windowModeFromCommandLine )
+    {
+        const WindowMode mode = GameWindow->GetWindowMode();
+        const int display = GameWindow->GetDisplay();
+        engineConfig.SaveUserStateIfSettled( &mode, &display );
+        return;
+    }
+#endif
+    engineConfig.SaveUserStateIfSettled();
+#endif
+}
+
 
 double Engine::NetSeconds() const
 {

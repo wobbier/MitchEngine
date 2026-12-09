@@ -8,8 +8,10 @@
 #if USING( ME_PLATFORM_UWP )
 #include <wrl/client.h>
 #include <fstream>
-#else
+#elif USING( ME_PLATFORM_WIN64 ) || USING( ME_PLATFORM_POSIX )
 #include <filesystem>
+#else
+#error "No branch for this platform: name it (Tools/LintPlatformBranches.py)"
 #endif
 #include "optick.h"
 
@@ -74,7 +76,7 @@ Path::Path( const std::string& InFile, bool Raw /*= false*/ )
     DirectoryPos = directoryEnd == std::string::npos ? FullPath.size() : FullPath.size() - directoryEnd - 1;
 
     FullPath = LocalPath;
-#else
+#elif USING( ME_PLATFORM_WIN64 ) || USING( ME_PLATFORM_POSIX )
     std::string LocalPath = InFile;
 
     std::replace( LocalPath.begin(), LocalPath.end(), '\\', '/' );
@@ -95,10 +97,12 @@ Path::Path( const std::string& InFile, bool Raw /*= false*/ )
     const size_t extensionPos = LocalPath.rfind( '.' );
     ExtensionPos = extensionPos == std::string::npos ? 0 : LocalPath.size() - extensionPos - 1;
 
-#if USING( ME_PLATFORM_MACOS ) || USING( ME_PLATFORM_LINUX )
+#if USING( ME_PLATFORM_POSIX )
     const bool absolute = scheme.empty() && LocalPath[0] == '/';
-#else
+#elif USING( ME_PLATFORM_WINDOWS )
     const bool absolute = scheme.empty() && LocalPath.find( ':' ) != std::string::npos;
+#else
+#error "No branch for this platform: name it (Tools/LintPlatformBranches.py)"
 #endif
     if( absolute )
     {
@@ -135,11 +139,25 @@ Path::Path( const std::string& InFile, bool Raw /*= false*/ )
         LocalPath = std::move( resolved.DisplayPath );
     }
 
-    const size_t localPos = FullPath.rfind( LocalPath );
-    LocalPos = localPos == std::string::npos ? 0 : localPos;
+    // The local path is usually FullPath's own tail, and then GetLocalPath views into FullPath.
+    // When it isn't, keep it beside FullPath: the mount that answered maps the physical path to
+    // its display spelling, and that mapping need not be textual (an engine read through the
+    // "Engine/" mount is "<engine root>/Assets/X" on disk and "Engine/Assets/X" locally, whatever
+    // the engine folder is called).
+    if( FullPath.size() >= LocalPath.size() && FullPath.compare( FullPath.size() - LocalPath.size(), LocalPath.size(), LocalPath ) == 0 )
+    {
+        LocalPos = FullPath.size() - LocalPath.size();
+    }
+    else
+    {
+        LocalPos = 0;
+        LocalPathStorage = std::move( LocalPath );
+    }
 
     const size_t directoryEnd = FullPath.find_last_of( "/" );
     DirectoryPos = directoryEnd == std::string::npos ? FullPath.size() : FullPath.size() - directoryEnd - 1;
+#else
+#error "No branch for this platform: name it (Tools/LintPlatformBranches.py)"
 #endif
 }
 
@@ -174,6 +192,10 @@ std::string Path::GetDirectoryString() const
 
 std::string_view Path::GetLocalPath() const
 {
+    if( !LocalPathStorage.empty() )
+    {
+        return LocalPathStorage;
+    }
     if( LocalPos > FullPath.size() )
     {
         return {};

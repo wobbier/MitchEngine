@@ -2,7 +2,7 @@
 
 The OS boundary: an `IWindow` abstraction implemented by `SDLWindow` (SDL2, on **every** platform including UWP), input as polled SDL state plus window-fired events, and a small JSON config system that persists window geometry and editor state. This is where per-platform branches concentrate.
 
-> Verified against engine commit 047f57b8, 2026-07-10; input devices, controller events and SDL subsystem init against e0ca1f26, 2026-10-09 (actions and gamepads: `Docs/Input.md`).
+> Verified against engine commit 047f57b8, 2026-07-10; user state saved while running against 8f619e23 plus WEB-14, 2026-12-09; input devices, controller events and SDL subsystem init against e0ca1f26, 2026-10-09 (actions and gamepads: `Docs/Input.md`).
 
 ## Overview
 
@@ -56,7 +56,7 @@ API surface: `IsKeyDown` / `WasKeyPressed` / `WasKeyReleased` (`KeyState` tracke
 
 `ConfigFile` (Dementia) wraps a JSON file: `Load` parses into `Root`, `GetValue(key)`/`SetValue` for ad-hoc strings, `Save` calls your `OnSave(json&)` override then writes. `EngineConfig` persists `WindowSize`, `WindowPosition`, `WindowTitle`; other consumers stash free-form keys in the same file — notably the editor's `"CurrentScene"` (`Docs/Editor-Havana.md`) and the window `"Title"`.
 
-Lifecycle: loaded in `Engine::Init` from the project's `Assets\Config\Engine.cfg`, then `LoadUserState` layers the per-user `.tmp/Engine.user.cfg` over it (the `"Window"` placement and `"CurrentScene"`). Only that user file is written: once at clean exit and whenever the editor saves a scene (`SaveUserState`; never in unattended runs), so running the editor or the game leaves `Engine.cfg` untouched. Project values are written on purpose with `SaveProjectValues` (Project Settings > Time). Window position updates flow in live via `WindowMovedEvent`. Editor builds bootstrap a game-local copy of the engine's default config on first run (directory creation Win64-only — `Docs/Architecture.md`).
+Lifecycle: loaded in `Engine::Init` from the project's `Assets\Config\Engine.cfg`, then `LoadUserState` layers the per-user `.tmp/Engine.user.cfg` over it (the `"Window"` placement and `"CurrentScene"`). Only that user file is written: whenever the editor saves a scene and at clean exit (`SaveUserState`), and while the game runs once a change has settled (WEB-14: `Engine::SaveUserStateWhenSettled` checks twice a second and `EngineConfig::SaveUserStateIfSettled` writes when the state differs from what was loaded or last saved and held still since the previous check, so a resized window writes once and a killed process or closed browser tab keeps it; game builds compare the window's current mode and display, as the exit does unless `--window-mode` set them). Never in unattended runs, so running the editor or the game leaves `Engine.cfg` untouched. Project values are written on purpose with `SaveProjectValues` (Project Settings > Time). Window position updates flow in live via `WindowMovedEvent`. Editor builds bootstrap a game-local copy of the engine's default config on first run (directory creation Win64-only — `Docs/Architecture.md`).
 
 ## Caveats & Fragility
 

@@ -403,6 +403,7 @@ The script runs one command per frame after a short warm-up and logs `[editor-ex
 | `read_log` | The tail of a log under `.tmp/` |
 
 - **Registering it.** MitchGame's `.mcp.json` registers it for Claude Code. Elsewhere: `claude mcp add havana -- python3 Engine/Tools/HavanaMCP/havana_mcp.py`, from the project root.
+- **From an engine checkout's root**, which is not a project, the editor tools open one with `--project` (without it the editor would show the Project Hub and run nothing): the folder `HAVANA_PROJECT` names, else a scratch copy of `Templates/Empty` at `.tmp/MCP/Project`, refreshed from the template before the server's first editor session (template files are copied over it; files the editor added, such as its script builds under `.tmp/`, stay; a copy, since the editor writes into the project it opens). A `scene` inside the template is opened in the copy; file tools (`scene_summary`, `list_assets`, `read_log`) still read relative to the root.
 - **Environment.** Outside the Nix dev shell it starts the editor through `nix develop Engine/nix`, and `HAVANA_EDITOR` picks another editor binary.
 - **Proof:** `Tools/HavanaMCP/test_havana_mcp.py` (RunChecks "MCP server") does a client handshake, then calls each tool.
 

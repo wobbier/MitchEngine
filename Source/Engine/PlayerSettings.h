@@ -76,8 +76,12 @@ public:
     const std::string& GetPath() const { return m_path; }
     bool IsPersistent() const { return !m_path.empty(); }
 
-    // Boot: picks the path for this run (see above), loads and applies.
+    // Boot: picks the path for this run (see above), loads and applies. Also registers the
+    // "settings" console command (RegisterCommands).
     void Init( const Targets& InTargets );
+    // The developer console's "settings": settings [get] <key> | set <key> <value> | save | reset |
+    // path. A value is JSON (0.5, true, "Low") or else taken as a string. Once per process.
+    static void RegisterCommands();
     // Reads the file over the defaults and applies every value (a missing file reads as the
     // defaults). False when the file exists but can't be read.
     bool Load();

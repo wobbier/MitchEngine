@@ -384,9 +384,27 @@ bool ScriptEngine::NeedsBuild()
 }
 
 
+void ScriptEngine::WriteEngineProps()
+{
+    std::error_code error;
+    const fs::path props = fs::path( Project::GetRoot() ) / ".tmp" / "MitchEngine.props";
+    if( Project::HasEmbeddedEngine() )
+    {
+        // The project's own Engine/ is the script project's default; a props file another checkout's
+        // editor or Player left behind would point IDE builds at that engine (ME-490).
+        fs::remove( props, error );
+        return;
+    }
+    fs::create_directories( props.parent_path(), error );
+    std::ofstream stream( props, std::ios::trunc );
+    stream << "<Project>\n  <!-- Written by the engine: the engine this project builds its scripts against. -->\n"
+           << "  <PropertyGroup>\n    <MitchEngineDir>" << Project::GetEngineRoot() << "/</MitchEngineDir>\n  </PropertyGroup>\n</Project>\n";
+}
+
+
 bool ScriptEngine::BuildScripts( std::string* OutLog )
 {
-#if USING( ME_TOOLS )
+#if USING( ME_TOOLS ) && USING( ME_PROCESSES )
     std::error_code error;
     if( !fs::exists( kScriptProject, error ) )
     {
@@ -413,13 +431,7 @@ bool ScriptEngine::BuildScripts( std::string* OutLog )
     // The script project finds ScriptCore through MitchEngineDir (default: the project's Engine/).
     // An engine outside the project is passed in, and written where IDEs pick it up too.
     const std::string engineDir = Project::GetEngineRoot() + "/";
-    if( !Project::HasEmbeddedEngine() )
-    {
-        fs::create_directories( ".tmp", error );
-        std::ofstream props( ".tmp/MitchEngine.props", std::ios::trunc );
-        props << "<Project>\n  <!-- Written by the engine: the engine this project builds its scripts against. -->\n"
-              << "  <PropertyGroup>\n    <MitchEngineDir>" << engineDir << "</MitchEngineDir>\n  </PropertyGroup>\n</Project>\n";
-    }
+    WriteEngineProps();
     // --artifacts-path keeps bin/obj out of the source tree (a headless build's apart: it may
     // build while a client does).
     const std::string command = std::string( "dotnet build \"" ) + kScriptProject + "\" -c " + BuildConfiguration() + " -o \"" + outputDir + "\" -p:MitchEngineDir=\"" + engineDir
@@ -457,6 +469,15 @@ bool ScriptEngine::BuildScripts( std::string* OutLog )
         std::ofstream( outputDir + "/" + kEngineStamp, std::ios::trunc ) << Project::GetEngineRoot();
     }
     return status == 0;
+#elif USING( ME_TOOLS )
+    // Building scripts runs dotnet as a child process, which this build cannot start.
+    static const char* kNoProcesses = "Scripts: not building them: this build cannot start processes (ME_PROCESSES is off), so it cannot run dotnet; build them with a build that can, or ship them prebuilt";
+    CLog::Log( CLog::LogType::Warning, kNoProcesses );
+    if( OutLog )
+    {
+        *OutLog = kNoProcesses;
+    }
+    return false;
 #else
     return false;
 #endif
@@ -579,7 +600,8 @@ static int StartRuntime()
 void ScriptEngine::StartInitAsync()
 {
     std::lock_guard<std::mutex> lock( gInitMutex );
-    if( gInitResult >= 0 || gInitThread.joinable() )
+    // The no-threads mode (Jobs::IsNoThreads) starts no init thread: Init starts the runtime itself.
+    if( gInitResult >= 0 || gInitThread.joinable() || Jobs::IsNoThreads() )
     {
         return;
     }
@@ -737,8 +759,7 @@ void ScriptEngine::RequestReload( bool InExplicit )
     CLog::Log( CLog::LogType::Info, "Scripts: changed, rebuilding" );
     gBuildRunning = true;
     gBuildDone = false;
-    gBuildThread = std::thread( []() {
-        ME_PROFILE_THREAD( "Script Build" );
+    auto build = []() {
         OPTICK_EVENT( "ScriptEngine::BuildScripts" );
         // ED-14: the editor's status shows the build while it runs.
         WorkStatus::Scope status( "Building scripts" );
@@ -751,6 +772,16 @@ void ScriptEngine::RequestReload( bool InExplicit )
         }
         gBuildDone = true;
         gBuildRunning = false;
+    };
+    if( Jobs::IsNoThreads() )
+    {
+        // No build thread in the no-threads mode: the build runs here and PollReload swaps it in.
+        build();
+        return;
+    }
+    gBuildThread = std::thread( [build]() {
+        ME_PROFILE_THREAD( "Script Build" );
+        build();
     } );
 #endif
 }

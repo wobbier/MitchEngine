@@ -2,14 +2,14 @@
 
 The player's own choices (graphics quality, volumes, rebinds, language, accessibility, and whatever the game adds) live in one versioned JSON document, `user://Settings.json`. The engine reads it at boot, applies each value to the system it drives, and writes it back when something changes. C# reaches it through `Settings`.
 
-> Verified against engine commit f4cd0707 + PLAY-2, 2026-10-29.
+> Verified against engine commit f4cd0707 + PLAY-2, 2026-10-29; the `settings` console command and the user storage flush against 8f619e23 plus WEB-14, 2026-12-09.
 
 ## Overview
 
 - **One store, dotted keys.** `PlayerSettings` holds the document. Every value is addressed by a dotted key such as `Audio.Music` or `Graphics.Quality`. The same keys work in C#, in edscripts and in the file.
 - **Typed known keys plus `Game.*`.** The engine's keys have a type and, for numbers, a range. A write of the wrong type is rejected, and an out-of-range number clamps. Anything under `Game.` is the game's own value and accepts any JSON.
 - **Applied as they change.** Setting a key pushes it to its system at once: the quality preset to `HardwareBudget`, volumes to `AudioCore`, the language and text scale to `RmlUiCore`, and rebinds to the game input's `InputActionSystem`.
-- **Saved when they settle.** A change marks the document dirty, and the next frame half a second after the last change writes it (a dragged slider writes once). `Settings.Save()` writes immediately, and shutdown flushes anything unsaved. Each write goes to a temporary file that is then renamed over the old one, so a crash mid-write leaves the previous settings intact.
+- **Saved when they settle.** A change marks the document dirty, and the next frame half a second after the last change writes it (a dragged slider writes once). `Settings.Save()` writes immediately, and shutdown flushes anything unsaved. Each write goes to a temporary file that is then renamed over the old one, so a crash mid-write leaves the previous settings intact. A killed process keeps every change that settled before it died; the window's placement and mode follow the same rule (`Docs/Platform-Window-Input-Config.md`), and every write reaches the platform's storage through `VFS::FlushUserWrites` (`Docs/VFS.md`).
 - **Hermetic automation.** Captures and editor scripts never read or write the player's file: settings stay in memory unless the run is given `--user-dir <folder>`.
 
 ## Key Files
@@ -25,6 +25,7 @@ The player's own choices (graphics quality, volumes, rebinds, language, accessib
 | `Source/Engine/Engine.cpp` | `--user-dir`; `PlayerSettings::Init` after `InitGame`; per-frame `Update`; the flush at shutdown |
 | `Modules/Havana/Source/Editor/EditorAutomation.cpp` | `settings-set`, `settings-assert`, `settings-save`, `settings-reload`, `settings-reset`, `assert-action` |
 | `Tests/Source/PlayerSettingsTests.cpp` | Sanitizing, validation, save and fresh-load round trip, quality presets |
+| `Tests/Source/UserStateSaveTests.cpp` | WEB-14: user state saved once settled, never by unattended runs; user:// writes and settings saves reach the flush hook |
 
 ## How It Works
 
@@ -100,6 +101,10 @@ Presets are data in the profiles files (`QualityPresets`, engine file first, the
 ## In documents
 
 The stock options menu (`Engine/Assets/UI/Options/Options.rml`) and any other RmlUi document change settings with inline actions (`setting:`, `setting-step:`, `setting-toggle:`, `rebind:`, `reset-settings`) and show them with `data-setting-*` attributes; see `Docs/UI-RmlUi-and-ImGui.md`. `GetRevision()` counts changes, so documents only refresh when something changed.
+
+## Console
+
+The developer console (and `--control-stdin`, `Docs/Networking.md`) has `settings`: `settings` prints the document, `settings <key>` or `settings get <key>` one value, `settings set <key> <value>` sets one (the value is JSON, such as `0.5`, `true` or `"Low"`, or else taken as a string; the same checks as any write), `settings save` writes now, `settings reset` goes back to the defaults and `settings path` says where the file is. `PlayerSettings::Init` registers it.
 
 ## C#
 

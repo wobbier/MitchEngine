@@ -38,6 +38,9 @@ public:
     size_t DirectoryPos = 0;
     size_t LocalPos = 0;
     std::string FullPath;
+    // The local path when it isn't FullPath's tail (a mount whose display spelling differs from
+    // its folder on disk, like the engine's "Engine/" mount); empty when GetLocalPath views FullPath.
+    std::string LocalPathStorage;
 };
 
 // Reflection: a Path field serializes as its project-local path string ("Assets/...").

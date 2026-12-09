@@ -53,6 +53,9 @@ public:
     // dotnet build of kScriptProject into GetAssemblyDirectory() (tools builds).
     static bool NeedsBuild();
     static bool BuildScripts( std::string* OutLog = nullptr );
+    // <project>/.tmp/MitchEngine.props, which points IDE builds of the script project at an engine
+    // outside the project; removed when the project's own Engine/ is the engine. BuildScripts calls it.
+    static void WriteEngineProps();
     // Hot reload: RequestReload rebuilds on a worker thread; PollReload (every frame, main thread)
     // swaps the assembly in when the build finishes. Live scripts keep their handles and fields.
     // ME-311: with InMaySwap false (a network session is live) a successful build waits, unswapped,

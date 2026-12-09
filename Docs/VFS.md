@@ -63,6 +63,17 @@ Physical location:
 
 Writes through `File::Write` / `VFS::WriteText` create missing parent directories.
 
+**Flushing user writes (WEB-14).** Every write through `VFS::WriteText` that lands under
+`user://` (the logical form, and the `Path` form behind `File::Write` when the path is under the
+user root) notes itself; code that changes user files another way calls `VFS::NoteUserWrite`
+after it (the renames in `PlayerSettings::Save` and save games' atomic writes, a deleted save
+slot). `VFS::FlushUserWrites` runs the hook set with `VFS::SetUserFlushHook` once if anything was
+noted since the last flush; the engine calls it at the end of every `Engine::Tick` and in
+`Engine::EndRun` after the last saves. A platform whose files persist only once synced (a
+browser's IndexedDB) installs the hook; natively none is installed and a flush does nothing.
+`NoteUserWrite` is thread safe (save games write on the background lane); the hook runs on the
+main thread.
+
 ## Resolution (what `Path` does now)
 
 `Path( logical )` normalizes slashes, then:
@@ -73,6 +84,14 @@ Writes through `File::Write` / `VFS::WriteText` create missing parent directorie
 3. **Relative paths** walk the `""` mounts by priority: the game root, then the engine root.
 4. **Legacy rewrite**: a missing `Engine/Assets/...` retries as `Assets/...`, so writes
    against engine content land in the project, not the engine.
+
+The local path (`Path::GetLocalPath`) is the answering mount's display spelling, not a search
+of the physical path for it. Usually it is the physical path's tail and `GetLocalPath` views
+into `FullPath`; when it is not (an engine read through the `"Engine/"` mount is
+`<engine root>/Assets/X` on disk and `Engine/Assets/X` locally), `Path` keeps it in
+`LocalPathStorage`. So an engine checkout under any folder name keeps its engine local paths,
+and `--record-deps` notes its fonts and configs (ME-494: the old substring search only found
+`Engine/Assets/X` inside folders whose names ended in "Engine").
 
 `Raw = true` consults only the highest-priority matching mount (no fallback, no rewrite) —
 it means "this literal location, relative to the game root".
@@ -96,7 +115,9 @@ the archive on pak mounts — so positions are always entry-relative and FMOD st
 out of a pak. The deliberate exceptions — the terrain stream archive and texture cache
 (random access over huge files) and editor/diagnostic I/O — are allowlisted with reasons in
 `Engine/Tools/LintRuntimeIO.py`, which RunChecks and CI run to ban new raw `ifstream`/`fopen`
-reads in runtime code.
+reads in runtime code. The lint finds the engine from its own location, so it checks the same
+files from a game root and from an engine checkout's root; it prints how many files it checked
+and fails when that is none.
 
 `ResourceCache` keys on logical paths (`ResourceCache::CacheKey`: the local spelling trimmed
 to the last `Assets`), so a logical request and any mount's resolution of it share one cache
@@ -138,6 +159,12 @@ stripped sources exist, without serving bytes. Without `--pak`, a `Game.mpak` be
 executable mounts the same way (`CookedAssets::kShippedPak`): that is how a Build Game output
 serves its content from any working directory (`Building.md`). `VFS::Unmount( source )` drops one
 mount.
+
+The layout, all little-endian: `Mpak::Header` (24 bytes, written as the struct: `MPAK`, u32
+version 1, u64 table offset, u64 entry count), the blobs, then per entry a u16 path length, the
+path, u64 offset and u64 size. No field follows the native word size; `FormatGoldenTests.cpp`
+pins the exact bytes of a two-entry pak (and `static_assert`s the header's offsets) so a
+32-bit target (wasm32) writes and reads the same files (WEB-19).
 
 ## Roadmap
 

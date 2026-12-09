@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Drives havana_mcp.py over stdio the way an MCP client does (NEXT-1): handshake, the tool list,
 then each tool once against committed engine files (the Empty template's scene, Tests/Editor). Run from the project root, in the dev shell
-(the editor sessions need its libraries). Exits 1 on the first failure."""
+(the editor sessions need its libraries). From an engine checkout's root the server's editor sessions open a scratch copy of the
+Empty template, so the same checks run there. Exits 1 on the first failure."""
 import base64
 import json
 import os
