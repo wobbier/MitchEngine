@@ -10,7 +10,7 @@ Two UI systems coexist. **RmlUi** renders the game's HTML/CSS UI (`UIDocument` c
 - `RmlUiCore` is engine-owned (`Engine::RmlUi`), joins every world and is re-added after each scene load (`Docs/Architecture.md`). It runs one `Rml::Context` per world.
 - A `UIDocument` component names an `.rml` file, with `Visible` and `SortOrder` (applied as the document's `z-index`). Documents load lazily once the main camera has an output size.
 - Files resolve through the VFS (game root over engine root, paks included). Time is fed simulated, so `--frame-time` captures are deterministic.
-- ImGui is gated by `ME_IMGUI` (editor, tools or profiling builds). It lives in `Modules/ImGUI/`, with the render backend in Moonlight's `ImGuiRenderer`.
+- ImGui is gated by `ME_IMGUI` (editor, tools or profiling builds). It lives in `Modules/ImGUI/`, with the render backend in Moonlight's `ImGuiRenderer`. `ImGuiRenderer.cpp` and the viewport hooks (`Source/Window/PlatformWindowHooks.cpp`) compile to nothing without `ME_IMGUI`, and a target without `CommonTarget.HasImGui` (the Lean build) does not link the ImGui library at all (`Docs/Build-System.md`).
 
 ## Key Files
 

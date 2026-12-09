@@ -114,6 +114,11 @@ using namespace NetHarness;
 
 TEST_CASE( "Net: at 150 ms every shot's debug result is the server's rewound raycast, and the client pairs it with its own prediction (NET-7)" )
 {
+    if( !NetDebug::kAvailable )
+    {
+        MESSAGE( "NetDebug is compiled out of Retail builds (NetDebug::kAvailable): this case needs it" );
+        return;
+    }
     PhysicsCore serverPhysics;
     PhysicsCore clientPhysics;
     Harness net( Link( 75.f, 5.f, 81 ), Link( 75.f, 5.f, 82 ) );
@@ -281,6 +286,11 @@ TEST_CASE( "Net: at 150 ms every shot's debug result is the server's rewound ray
 
 TEST_CASE( "Net: a shotgun's ten results a volley never crowd a near-full snapshot or the owner state out of a packet, and the struck part leads a target of eight (NET-7)" )
 {
+    if( !NetDebug::kAvailable )
+    {
+        MESSAGE( "NetDebug is compiled out of Retail builds (NetDebug::kAvailable): this case needs it" );
+        return;
+    }
     PhysicsCore serverPhysics;
     PhysicsCore clientPhysics;
     Harness net( Link( 20.f, 0.f, 95 ), Link( 20.f, 0.f, 96 ) );
@@ -456,6 +466,11 @@ TEST_CASE( "Net: a shotgun's ten results a volley never crowd a near-full snapsh
 
 TEST_CASE( "Net: per-entity snapshot bytes sum to the snapshots sent, and the client's bandwidth report names the busiest entity first (NET-7)" )
 {
+    if( !NetDebug::kAvailable )
+    {
+        MESSAGE( "NetDebug is compiled out of Retail builds (NetDebug::kAvailable): this case needs it" );
+        return;
+    }
     Harness net( Link( 20.f, 0.f, 91 ), Link( 20.f, 0.f, 92 ) );
     net.Place( 0xB051 );   // moves every tick
     net.Place( 0xB052 );   // moves every 15 ticks
@@ -597,6 +612,11 @@ TEST_CASE( "Net: without a Net Debugger nothing is counted, recorded or sent (NE
 
 TEST_CASE( "Net: a server that doesn't share with clients' Net Debuggers refuses their subscription and sends them nothing (NET-7)" )
 {
+    if( !NetDebug::kAvailable )
+    {
+        MESSAGE( "NetDebug is compiled out of Retail builds (NetDebug::kAvailable): this case needs it" );
+        return;
+    }
     Harness net( Link( 20.f, 0.f, 98 ), Link( 20.f, 0.f, 99 ) );
     net.Place( 0xB071 );
     EntityHandle mover = Find( *net.ServerWorld, 0xB071 );

@@ -63,7 +63,14 @@ public class Moonlight : BaseProject
         conf.AddPublicDependency<Dementia>(target);
 
         // Can probably remove this once you move the ModelResource metadata out of here.
-        conf.AddPublicDependency<ImGui>(target);
+        if (target.HasImGui)
+        {
+            conf.AddPublicDependency<ImGui>(target);
+        }
+        else
+        {
+            ImGui.AddHeaderPaths(conf);
+        }
     }
 
     public override void ConfigureWin64(Configuration conf, CommonTarget target)

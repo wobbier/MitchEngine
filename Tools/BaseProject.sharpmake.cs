@@ -43,6 +43,43 @@ public abstract class BaseProject : Project
             SourceFilesBlobExcludeRegex.Add(@"[\\/]" + System.Text.RegularExpressions.Regex.Escape(file).Replace("/", @"[\\/]") + "$");
     }
 
+    // A capability that needs an SDK (CommonTarget capabilities) is used when the target has it and
+    // the SDK was found at generation time: a missing SDK only turns it off.
+    public static bool UsesFmod(CommonTarget target)
+    {
+        if (!target.HasAudio)
+            return false;
+        switch (target.SubPlatform)
+        {
+            case SubPlatformType.Win64: return Directory.Exists(Globals.FMOD_Win64_Dir);
+            case SubPlatformType.UWP: return Directory.Exists(Globals.FMOD_UWP_Dir);
+            case SubPlatformType.macOS: return Directory.Exists(Globals.FMOD_macOS_Dir);
+            case SubPlatformType.linux: return Directory.Exists(Globals.FMOD_Linux_Dir);
+            default: return false;
+        }
+    }
+
+    // .NET scripting has no macOS host yet.
+    public static bool UsesDotnet(CommonTarget target)
+    {
+        if (!target.HasScripting)
+            return false;
+        switch (target.SubPlatform)
+        {
+            case SubPlatformType.Win64:
+            case SubPlatformType.UWP: return Directory.Exists(Globals.DOTNET_Win64_Dir);
+            case SubPlatformType.linux: return Directory.Exists(Globals.DOTNET_Linux_Dir);
+            default: return false;
+        }
+    }
+
+    // The Linux Assimp archives for this target (CommonTarget.HasModelImport), relative to the
+    // engine project's folder (the engine checkout, or a game's Engine/).
+    public static string AssimpLinuxLibDir(CommonTarget target)
+    {
+        return Path.Combine("[project.SharpmakeCsPath]", "ThirdParty/Lib/Assimp/linux/" + (target.HasModelImport ? "Release" : "Runtime"));
+    }
+
     [ConfigurePriority(ConfigurePriorities.Blobbing)]
     [Configure]
     public virtual void ConfigureBlobbing(Configuration conf, CommonTarget target)
@@ -101,6 +138,9 @@ public abstract class BaseProject : Project
         if (target.SelectedMode == CommonTarget.Mode.Editor)
         {
             conf.Defines.Add("DEFINE_ME_EDITOR");
+        }
+        if (target.HasTools)
+        {
             conf.Defines.Add("DEFINE_ME_TOOLS");
         }
         // Dedicated servers: no window, no GPU, no ImGui (Debug/Release keep ME_TOOLS: scripts build).
@@ -133,6 +173,24 @@ public abstract class BaseProject : Project
         if (target.IsProfile)
         {
             conf.Defines.Add("DEFINE_ME_PROFILE");
+        }
+
+        // Capabilities without an SDK of their own (CommonTarget): only a target without one says so.
+        if (!target.HasSockets)
+        {
+            conf.Defines.Add("DEFINE_ME_NO_SOCKETS");
+        }
+        if (!target.HasHttp)
+        {
+            conf.Defines.Add("DEFINE_ME_NO_HTTP");
+        }
+        if (!target.HasProcesses)
+        {
+            conf.Defines.Add("DEFINE_ME_NO_PROCESSES");
+        }
+        if (!target.HasThreads)
+        {
+            conf.Defines.Add("DEFINE_ME_NO_THREADS");
         }
 
         // Optick (Profile keeps it)
@@ -204,11 +262,11 @@ public abstract class BaseProject : Project
                 )
         );
 
-        if (Directory.Exists(Globals.FMOD_Win64_Dir) && target.HasAudio)
+        if (UsesFmod(target))
         {
             conf.Defines.Add("DEFINE_ME_FMOD");
         }
-        if (Directory.Exists(Globals.DOTNET_Win64_Dir))
+        if (UsesDotnet(target))
         {
             conf.Defines.Add("DEFINE_ME_DOTNET");
         }
@@ -234,11 +292,11 @@ public abstract class BaseProject : Project
                 )
         );
 
-        if (Directory.Exists(Globals.FMOD_UWP_Dir))
+        if (UsesFmod(target))
         {
             conf.Defines.Add("DEFINE_ME_FMOD");
         }
-        if (Directory.Exists(Globals.DOTNET_Win64_Dir))
+        if (UsesDotnet(target))
         {
             conf.Defines.Add("DEFINE_ME_DOTNET");
         }
@@ -284,8 +342,11 @@ public abstract class BaseProject : Project
         conf.Options.Add(Options.Makefile.Linker.LibGroup.Enable);
         conf.AdditionalCompilerOptions.Add("`pkg-config --cflags sdl2`");
         conf.AdditionalLinkerOptions.Add("`pkg-config --libs sdl2`");
-        conf.AdditionalCompilerOptions.Add("`pkg-config --cflags libcurl`");
-        conf.AdditionalLinkerOptions.Add("`pkg-config --libs libcurl`");
+        if (target.HasHttp)
+        {
+            conf.AdditionalCompilerOptions.Add("`pkg-config --cflags libcurl`");
+            conf.AdditionalLinkerOptions.Add("`pkg-config --libs libcurl`");
+        }
 
         conf.Defines.Add("DEFINE_ME_PLATFORM_LINUX");
         conf.Defines.Add("BGFX_PLATFORM_SUPPORTS_DXBC=0");
@@ -312,7 +373,7 @@ public abstract class BaseProject : Project
             conf.AdditionalCompilerOptions.Add("-U_FORTIFY_SOURCE");
         }
 
-        if (Directory.Exists(Globals.FMOD_Linux_Dir) && target.HasAudio)
+        if (UsesFmod(target))
         {
             conf.Defines.Add("DEFINE_ME_FMOD");
             // Bake the fmod lib dir into the binary's RPATH so it loads without LD_LIBRARY_PATH
@@ -320,16 +381,11 @@ public abstract class BaseProject : Project
             conf.AdditionalLinkerOptions.Add($"-Wl,-rpath,{fmodLibDir}");
         }
 
-        if (Directory.Exists(Globals.DOTNET_Linux_Dir))
+        if (UsesDotnet(target))
         {
-        System.Console.WriteLine(Globals.DOTNET_Linux_Dir);
             conf.Defines.Add("DEFINE_ME_DOTNET");
         }
-        // existing LibraryPaths, etc.
-        conf.LibraryPaths.Add(Path.Combine(
-            "[project.SharpmakeCsPath]",
-            "ThirdParty/Lib/Assimp/linux/Release"
-        ));
+        conf.LibraryPaths.Add(AssimpLinuxLibDir(target));
         conf.LibraryPaths.Add(Path.Combine(
             "[project.SharpmakeCsPath]",
             $"ThirdParty/Lib/BGFX/linux/{CommonTarget.GetThirdPartyOptimization(target.Optimization)}"
@@ -354,12 +410,12 @@ public abstract class BaseProject : Project
         // linker group, so order is irrelevant. Bare names become -l:lib<name>.a; the
         // shared libs need their full .so filename to avoid the forced .a suffix.
         conf.LibraryFiles.Add("libwayland-egl.so");
-        if (Directory.Exists(Globals.FMOD_Linux_Dir) && target.HasAudio)
+        if (UsesFmod(target))
         {
             conf.LibraryFiles.Add(target.Optimization == Optimization.Retail ? "libfmod.so" : "libfmodL.so");
         }
         // .NET hosting (scripting): nethost finds hostfxr; the rpath finds nethost at runtime.
-        if (Directory.Exists(Globals.DOTNET_Linux_Dir))
+        if (UsesDotnet(target))
         {
             conf.LibraryPaths.Add(Globals.DOTNET_Linux_Dir);
             conf.LibraryFiles.Add("libnethost.so");
@@ -380,7 +436,6 @@ public abstract class BaseProject : Project
         conf.Options.Add(Sharpmake.Options.Vc.Compiler.RuntimeLibrary.MultiThreadedDebugDLL);
         conf.Options.Add(Options.Vc.Compiler.Inline.Disable);
         conf.Defines.Add("DEFINE_ME_DEBUG");
-        conf.Defines.Add("DEFINE_ME_TOOLS");
     }
 
     [ConfigurePriority(ConfigurePriorities.Optimization)]
@@ -392,7 +447,6 @@ public abstract class BaseProject : Project
         conf.Options.Add(Options.Vc.General.DebugInformation.ProgramDatabase);
         conf.Options.Add(Options.Vc.Compiler.Inline.OnlyInline);
         conf.Defines.Add("DEFINE_ME_RELEASE");
-        conf.Defines.Add("DEFINE_ME_TOOLS");
         conf.Options.Add(Options.Makefile.Compiler.GenerateDebugInformation.Enable);
 
         if (conf.Platform == Platform.win64 )

@@ -166,6 +166,8 @@ public class Engine : BaseProject
             "Tools/Projects/ProjectLibrary.cpp",
             "Window/PlatformWindowHooks.cpp",
             "Window/SDLWindow.cpp",
+            "Web/HttpDownload.cpp",
+            "Web/HttpDownloadOff.cpp",
             "World/SceneSerializer.cpp");
     }
 
@@ -194,11 +196,22 @@ public class Engine : BaseProject
 
         conf.AddPublicDependency<Moonlight>(target);
         conf.AddPublicDependency<Dementia>(target);
-        conf.AddPublicDependency<ImGui>(target);
+        if (target.HasImGui)
+        {
+            conf.AddPublicDependency<ImGui>(target);
+        }
+        else
+        {
+            ImGui.AddHeaderPaths(conf);
+        }
         conf.AddPublicDependency<Box2D>(target);
         conf.AddPublicDependency<Box3D>(target);
         conf.AddPublicDependency<RecastNavigation>(target);
         conf.AddPublicDependency<RmlUiLib>(target);
+
+        // Web::DownloadFile: the WinHTTP/libcurl backend, or without HasHttp a stub that links
+        // neither (both are kept out of the unity blobs, above).
+        conf.SourceFilesBuildExcludeRegex.Add(target.HasHttp ? @"[\\/]Web[\\/]HttpDownloadOff\.cpp$" : @"[\\/]Web[\\/]HttpDownload\.cpp$");
 
         // Box3D (3D) and Box2D (2D) physics are built from source and always available.
         if (Globals.IsPhysicsEnabled3D)
@@ -210,7 +223,7 @@ public class Engine : BaseProject
         // Sharpmake only generates C# projects for Windows. Elsewhere the engine builds the SDK-style
         // Modules/ScriptCore/ScriptCore.csproj and the game's Project/Game.Script.csproj with the
         // dotnet CLI (ScriptEngine::BuildScripts).
-        if (target.Platform == Platform.win64 && Directory.Exists(Globals.DOTNET_Win64_Dir))
+        if (target.Platform == Platform.win64 && UsesDotnet(target))
         {
             conf.AddPublicDependency<ScriptCore>(target);
             if (Globals.GameScriptType != null)
@@ -227,11 +240,14 @@ public class Engine : BaseProject
         conf.LibraryPaths.Add(Path.Combine("[project.SharpmakeCsPath]", $"ThirdParty/Lib/Assimp/{CommonTarget.GetThirdPartyOptimization(target.Optimization)}"));
         conf.LibraryPaths.Add(Path.Combine("[project.SharpmakeCsPath]", $"ThirdParty/Lib/SDL/Win64/{CommonTarget.GetThirdPartyOptimization(target.Optimization)}"));
         conf.LibraryFiles.Add("winmm.lib");
-        conf.LibraryFiles.Add("winhttp.lib");
+        if (target.HasHttp)
+        {
+            conf.LibraryFiles.Add("winhttp.lib");
+        }
 
 
         // Headless servers (Mode.Server) have no audio: no FMOD to link or ship (ME-287).
-        if (Directory.Exists(Globals.FMOD_Win64_Dir) && target.HasAudio)
+        if (UsesFmod(target))
         {
             conf.IncludePaths.Add(Path.Combine(Globals.FMOD_Win64_Dir, "api/core/inc"));
             conf.LibraryPaths.Add(Path.Combine(Globals.FMOD_Win64_Dir, "api/core/lib/x64"));
@@ -276,7 +292,7 @@ public class Engine : BaseProject
             conf.EventPostBuildExe.Add(copyDirBuildStep);
         }
 
-        if (Directory.Exists(Globals.DOTNET_Win64_Dir))
+        if (UsesDotnet(target))
         {
             conf.IncludePaths.Add(Globals.DOTNET_Win64_Dir);
             conf.LibraryPaths.Add(Globals.DOTNET_Win64_Dir);
@@ -310,7 +326,10 @@ public class Engine : BaseProject
         conf.LibraryPaths.Add(Path.Combine("[project.SharpmakeCsPath]", $"ThirdParty/Lib/Assimp/{CommonTarget.GetThirdPartyOptimization(target.Optimization)}"));
         conf.LibraryPaths.Add(Path.Combine("[project.SharpmakeCsPath]", $"ThirdParty/Lib/SDL/UWP/{CommonTarget.GetThirdPartyOptimization(target.Optimization)}"));
         conf.LibraryFiles.Add("winmm.lib");
-        conf.LibraryFiles.Add("winhttp.lib");
+        if (target.HasHttp)
+        {
+            conf.LibraryFiles.Add("winhttp.lib");
+        }
 
         conf.LibraryPaths.Add("$(VCInstallDir)\\lib\\store\\amd64");
         conf.LibraryPaths.Add("$(VCInstallDir)\\lib\\amd64");
@@ -327,7 +346,7 @@ public class Engine : BaseProject
             conf.LibraryFiles.Add("zlibstatic.lib");
         }
 
-        if (Directory.Exists(Globals.FMOD_UWP_Dir))
+        if (UsesFmod(target))
         {
             conf.IncludePaths.Add(Path.Combine(Globals.FMOD_UWP_Dir, "api/core/inc"));
             conf.LibraryPaths.Add(Path.Combine(Globals.FMOD_UWP_Dir, "api/core/lib/x64"));
@@ -375,7 +394,7 @@ public class Engine : BaseProject
             conf.LibraryFiles.Add("zlibstatic");
         }
 
-        if (Directory.Exists(Globals.FMOD_macOS_Dir) && target.HasAudio)
+        if (UsesFmod(target))
         {
             conf.IncludePaths.Add(Path.Combine(Globals.FMOD_macOS_Dir, "api/core/inc"));
             conf.LibraryPaths.Add(Path.Combine(Globals.FMOD_macOS_Dir, "api/core/lib"));
@@ -402,9 +421,8 @@ public class Engine : BaseProject
     {
         base.ConfigureLinux(conf, target);
 
-        if (Directory.Exists(Globals.DOTNET_Linux_Dir))
+        if (UsesDotnet(target))
         {
-            System.Console.WriteLine("exists");
             conf.IncludePaths.Add(Globals.DOTNET_Linux_Dir);
             conf.AdditionalLinkerOptions.Add($"-L{Globals.DOTNET_Linux_Dir}");
             conf.AdditionalLinkerOptions.Add($"-Wl,-rpath,{Globals.DOTNET_Linux_Dir}");
@@ -419,7 +437,7 @@ public class Engine : BaseProject
             conf.EventPostBuildExe.Add(copyRuntimeConfig);
         }
 
-        if (Directory.Exists(Globals.FMOD_Linux_Dir) && target.HasAudio)
+        if (UsesFmod(target))
         {
             conf.IncludePaths.Add(Path.Combine(Globals.FMOD_Linux_Dir, "api/core/inc"));
             conf.LibraryPaths.Add(Path.Combine(Globals.FMOD_Linux_Dir, "api/core/lib/x86_64"));
@@ -428,7 +446,7 @@ public class Engine : BaseProject
 
         // potentially use [target.Platform] and move this to ConfigureAll
         //conf.LibraryPaths.Add(Path.Combine("[project.SharpmakeCsPath]", $"ThirdParty/Lib/SDL/linux/{CommonTarget.GetThirdPartyOptimization(target.Optimization)}"));
-        conf.LibraryPaths.Add(Path.Combine("[project.SharpmakeCsPath]", $"ThirdParty/Lib/Assimp/linux/Release"));
+        conf.LibraryPaths.Add(AssimpLinuxLibDir(target));
 
         // TODO: Release v debug?
         //conf.LibraryFiles.Add("SDL2");
@@ -462,7 +480,10 @@ public class BaseGameSolution : Solution
         Globals.DetectSdks();
 
         conf.AddProject<Dementia>(target);
-        conf.AddProject<ImGui>(target);
+        if (target.HasImGui)
+        {
+            conf.AddProject<ImGui>(target);
+        }
         conf.AddProject<Moonlight>(target);
         conf.AddProject<Engine>(target);
 
@@ -551,7 +572,10 @@ public class EngineSolution : Solution
         Globals.DetectSdks();
 
         conf.AddProject<Dementia>(target);
-        conf.AddProject<ImGui>(target);
+        if (target.HasImGui)
+        {
+            conf.AddProject<ImGui>(target);
+        }
         conf.AddProject<Moonlight>(target);
         conf.AddProject<Engine>(target);
 

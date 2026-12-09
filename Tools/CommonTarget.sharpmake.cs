@@ -49,19 +49,27 @@ public class CommonTarget : Sharpmake.ITarget
     // Profile: a Game build compiled like Retail (Optimization.Retail) with the profilers kept in
     // (DEFINE_ME_PROFILE: F3 frame profiler, F9 capture, symbols) and no tools code. Sharpmake's
     // Optimization has no fourth value, so it is a flavor of Retail: config=game_linux_profile.
+    // Lean: a Game build compiled like Retail without scripting, audio, sockets, HTTP or child
+    // processes: the native twin of the WebAssembly build (config=game_linux_lean, Linux only).
     [Fragment, Flags]
     public enum Flavor
     {
         Standard = 1 << 0,
         Profile = 1 << 1,
+        Lean = 1 << 2,
     }
     public Flavor SelectedFlavor = Flavor.Standard;
     public bool IsProfile => SelectedFlavor == Flavor.Profile;
+    public bool IsLean => SelectedFlavor == Flavor.Lean;
 
-    // The configuration's name in target names and folders: "Profile" for the Profile flavor.
+    // The configuration's name in target names and folders: "Profile" or "Lean" for those flavors.
     public string ConfigurationName(Optimization InOptimization)
     {
-        return IsProfile ? "Profile" : InOptimization.ToString();
+        if (IsProfile)
+            return "Profile";
+        if (IsLean)
+            return "Lean";
+        return InOptimization.ToString();
     }
 
     // A Game target per platform for the Profile flavor (Retail optimization).
@@ -72,8 +80,44 @@ public class CommonTarget : Sharpmake.ITarget
         target.SelectedFlavor = Flavor.Profile;
         return target;
     }
-    // Whether the target plays audio (links FMOD when its SDK is there): not headless servers.
-    public bool HasAudio => SelectedMode != Mode.Server;
+
+    // A Game target for the Lean flavor (Retail optimization).
+    static CommonTarget LeanTarget(Platform platform, DevEnv devEnv, DotNetFramework framework, SubPlatformType subPlatform)
+    {
+        var target = new CommonTarget(platform, devEnv, Optimization.Retail, framework, dotNetOS: 0);
+        target.SubPlatform = subPlatform;
+        target.SelectedFlavor = Flavor.Lean;
+        return target;
+    }
+    // Capabilities: what the target may use. The defines and link lines follow these, not a probe of
+    // the disk; for the SDK-backed ones a missing SDK only turns the capability off
+    // (BaseProject.UsesFmod / UsesDotnet), never on.
+    // Lean targets have none of the optional ones.
+    // Audio: FMOD when its SDK is there. Not headless servers.
+    public bool HasAudio => SelectedMode != Mode.Server && !IsLean;
+    // C# scripting: the .NET (CoreCLR) host when its SDK is there.
+    public bool HasScripting => !IsLean;
+    // Raw sockets (Net's UdpTransport; Ws2_32 on Windows).
+    public bool HasSockets => !IsLean;
+    // HTTP downloads (Web::DownloadFile): WinHTTP on Windows, libcurl on Linux and macOS.
+    public bool HasHttp => !IsLean;
+    // Starting child processes (the script compiler, the cook tools, editor play sessions).
+    public bool HasProcesses => !IsLean;
+    // Threads of the engine's own (job workers, the background lane, resource loaders, the render
+    // thread, the file watcher). Without it the build is always in the no-threads mode
+    // (Jobs::IsNoThreads). On for every target today, Lean included: see Docs/Build-System.md.
+    public bool HasThreads => true;
+    // Development tools (DEFINE_ME_TOOLS): the editor, and Debug and Release builds of the game.
+    public bool HasTools => SelectedMode == Mode.Editor || Optimization != Optimization.Retail;
+    // The ImGui library (the ImGui project as a dependency): tools, the profilers (Debug, Release,
+    // Profile) and C# scripting, whose ImGui bindings it backs. Without it (Lean) the engine's
+    // ImGui code is compiled out by ME_IMGUI and nothing links ImGui.
+    public bool HasImGui => HasTools || IsProfile || HasScripting;
+    // Importing source model formats (FBX, OBJ) and writing .assbin: the tools. Without it a build
+    // only reads cooked .assbin models, and on Linux links the assbin-only Assimp
+    // (ThirdParty/Lib/Assimp/linux/Runtime, Tools/BuildAssimp.sh --runtime). Windows and macOS have
+    // no such library yet and link the full one either way.
+    public bool HasModelImport => HasTools;
 
     public CommonTarget() { }
 
@@ -201,8 +245,9 @@ public class CommonTarget : Sharpmake.ITarget
                     linuxServer.SubPlatform = SubPlatformType.linux;
 
                     var linuxProfile = ProfileTarget(Platform.linux, DevEnv.make, DotNetFramework.v4_8, SubPlatformType.linux);
+                    var linuxLean = LeanTarget(Platform.linux, DevEnv.make, DotNetFramework.v4_8, SubPlatformType.linux);
 
-                    return new[] { linuxTarget, linuxEditor, linuxServer, linuxProfile };
+                    return new[] { linuxTarget, linuxEditor, linuxServer, linuxProfile, linuxLean };
                 }
             default:
                 {

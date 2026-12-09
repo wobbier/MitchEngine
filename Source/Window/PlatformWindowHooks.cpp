@@ -1,4 +1,7 @@
 #include "PCH.h"
+
+// The ImGui viewport hooks; builds without ImGui (ME_IMGUI off) compile none of it.
+#if USING( ME_IMGUI )
 #include "PlatformWindowHooks.h"
 #include <ImGui/ImGuiRenderer.h>
 #include <SDL.h>
@@ -175,3 +178,5 @@ void ImGui::InitHooks()
     platformIO.Platform_CreateWindow = CreateResizableWindow;
 #endif
 }
+
+#endif

@@ -1,3 +1,7 @@
+#include "Dementia.h"
+
+// Builds without ImGui (ME_IMGUI off: Retail and Lean game builds, servers) compile none of it.
+#if USING( ME_IMGUI )
 #include <ImGui/ImGuiRenderer.h>
 
 #include <bgfx/embedded_shader.h>
@@ -326,3 +330,4 @@ void ImGuiRenderer::Render( ImDrawData* drawData, bgfx::ViewId viewId )
     }
 }
 
+#endif

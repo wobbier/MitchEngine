@@ -1,7 +1,6 @@
 #include "ModelResource.h"
 
 #include <assimp/Importer.hpp>
-#include <assimp/Exporter.hpp>
 #include <assimp/scene.h>
 #include <assimp/postprocess.h>
 #include <assimp/mesh.h>
@@ -27,6 +26,10 @@
 #include "Procedural/Tree/TreeTextures.h"
 #include "Core/Assert.h"
 #include "Utils/HavanaUtils.h"
+#if USING( ME_TOOLS )
+// Writing .assbin (the cook) is tools-only: builds without tools link an Assimp with no exporters.
+#include <assimp/Exporter.hpp>
+#endif
 #include <algorithm>
 #include <cmath>
 #include <cctype>

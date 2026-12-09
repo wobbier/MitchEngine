@@ -35,12 +35,27 @@ public class EngineTests : BaseProject
 
         conf.IncludePaths.Add("[project.SourceRootPath]");
         conf.IncludePaths.Add(Path.Combine("[project.SharpmakeCsPath]", "../ThirdParty/doctest"));
+        // The Havana sources compiled in above include their headers from Havana's Source root
+        // ("Utils/EditorConfig.h"); in a game's solution the game's editor module supplied it.
+        conf.IncludePaths.Add(Path.Combine("[project.SharpmakeCsPath]", "../Modules/Havana/Source"));
         conf.TargetPath = Globals.RootDir + "/.build/[target.Name]/";
         conf.VcxprojUserFile.LocalDebuggerWorkingDirectory = Globals.RootDir;
 
         // doctest and CLog.h both define INFO; the later one wins, as on gcc/clang. MSVC's
         // macro-redefinition warning (C4005) would otherwise fail the warnings-as-errors build.
         conf.Options.Add(new Options.Vc.Compiler.DisableSpecificWarnings("4005"));
+
+        // Tests of a capability the target lacks (CommonTarget): the Lean build has no scripting.
+        if (!target.HasScripting)
+        {
+            conf.SourceFilesBuildExcludeRegex.Add(@"[\\/]ScriptErrorTests\.cpp$");
+        }
+        // The runner tests the ImGui module's widget maths and ItemLog itself, so it links the
+        // module even where the engine does not (CommonTarget.HasImGui false: Lean).
+        if (!target.HasImGui)
+        {
+            conf.AddPublicDependency<ImGui>(target, DependencySetting.Default);
+        }
 
         if (Globals.HasGameModule)
         {

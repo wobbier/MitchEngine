@@ -46,6 +46,18 @@ public class ImGui : BaseProject
         SourceFiles.Add(Path.Combine("[project.SharpmakeCsPath]", "../../ThirdParty/imgui-node-editor/crude_json.cpp"));
     }
 
+    // A target without ImGui (CommonTarget.HasImGui false) does not depend on this project, but
+    // engine files still include its headers unconditionally (Utils/HavanaUtils.h, imgui.h for
+    // types): give such a project the include paths without the library.
+    public static void AddHeaderPaths(Project.Configuration conf)
+    {
+        string module = Path.Combine(Globals.EngineDir, "Modules/ImGUI");
+        conf.IncludePaths.Add(Path.Combine(module, "Source"));
+        conf.IncludePaths.Add(Path.Combine(Globals.EngineDir, "ThirdParty/ImGui"));
+        conf.IncludePaths.Add(Path.Combine(Globals.EngineDir, "ThirdParty/ImGuizmo/src"));
+        conf.IncludePaths.Add(Path.Combine(Globals.EngineDir, "ThirdParty/imgui-node-editor"));
+    }
+
     public override void ConfigureAll(Project.Configuration conf, CommonTarget target)
     {
         base.ConfigureAll(conf, target);
