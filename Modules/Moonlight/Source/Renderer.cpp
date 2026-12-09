@@ -3728,7 +3728,7 @@ void BGFXRenderer::RenderParticles( Moonlight::CameraData& camera )
         }
 
         const float params[4] = { static_cast<float>( batch.FlipbookColumns ), static_cast<float>( batch.FlipbookRows ), batch.Softness, static_cast<float>( batch.Alignment ) };
-        const float params2[4] = { batch.StretchFactor, batch.Blend == Moonlight::ParticleBlend::Additive ? 1.f : 0.f, batch.Lit ? 1.f : 0.f, 0.f };
+        const float params2[4] = { batch.StretchFactor, batch.Blend == Moonlight::ParticleBlend::Additive ? 1.f : 0.f, batch.Lit ? 1.f : 0.f, batch.CameraFade };
         const uint64_t blend = batch.Blend == Moonlight::ParticleBlend::Additive
             ? BGFX_STATE_BLEND_FUNC( BGFX_STATE_BLEND_ONE, BGFX_STATE_BLEND_ONE )
             : BGFX_STATE_BLEND_ALPHA;

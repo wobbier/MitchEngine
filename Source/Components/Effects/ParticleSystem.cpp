@@ -56,6 +56,7 @@ ME_REFLECT_BEGIN( ParticleSystem )
     ME_FIELD( FlipbookRows ).Category( "Rendering" ).Range( 1.f, 64.f );
     ME_FIELD( FlipbookFps ).Category( "Rendering" ).Range( 0.f, 120.f ).Tooltip( "0 plays the flipbook once over each particle's life" );
     ME_FIELD( SoftParticleDistance ).Category( "Rendering" ).Range( 0.f, 10.f ).Tooltip( "Fade where particles meet geometry (0 = hard edges)" ).Unit( Reflection::Unit::Meters ).SoftRange( 0.f, 2.f );
+    ME_FIELD( CameraFadeDistance ).Category( "Rendering" ).Range( 0.f, 100.f ).Tooltip( "Fade particles out as they come within this distance of the camera, so none fills the lens (0 = off)" ).Unit( Reflection::Unit::Meters ).SoftRange( 0.f, 20.f );
     ME_FIELD( Graph ).Category( "Rendering" ).Asset( "ShaderGraph" ).Tooltip( "A Particle shader graph for the quads' colour (it can still read the Texture and the colour over life)" );
     ME_FIELD( GraphParams ).Category( "Rendering" ).Display( "Graph Properties" ).Tooltip( "This system's values for the graph's exposed properties" );
     ME_FIELD( Lit ).Category( "Rendering" ).Tooltip( "Shade with the sun, point / spot lights (and their shadows) and ambient light, like smoke; additive glows usually stay unlit" );
@@ -309,6 +310,7 @@ void ParticleSystem::FillBatchSettings( Moonlight::ParticleBatch& OutBatch ) con
     OutBatch.Alignment = Alignment;
     OutBatch.StretchFactor = StretchFactor;
     OutBatch.Softness = SoftParticleDistance;
+    OutBatch.CameraFade = CameraFadeDistance;
     OutBatch.Lit = Lit;
     OutBatch.Graph = m_graph && m_graph->IsValid() && m_graph->GetTarget() == "Particle" ? m_graph : nullptr;
     if( OutBatch.Graph )

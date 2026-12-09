@@ -100,6 +100,7 @@ public:
     int FlipbookRows = 1;
     float FlipbookFps = 0.f;        // 0 = play the flipbook once over each particle's life
     float SoftParticleDistance = 0.4f;
+    float CameraFadeDistance = 0.f; // fade out over the last metres before the camera (0 = off)
     bool Lit = false;               // shade with the scene's lights (smoke, dust); glows stay unlit
     // A Particle shader graph colouring the quads (empty: the texture and colour over life as is).
     Path Graph;

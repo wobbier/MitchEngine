@@ -139,6 +139,26 @@ TEST_CASE( "Particles: colour fades over life and the flipbook advances" )
     CHECK( batch.FlipbookColumns == 4 );
 }
 
+TEST_CASE( "Particles: the camera fade distance reaches the batch and round-trips through JSON" )
+{
+    ParticleSystem system;
+    MakeQuiet( system );
+    Moonlight::ParticleBatch batch;
+    system.FillBatch( batch, glm::mat4( 1.f ) );
+    CHECK( batch.CameraFade == 0.f );     // off by default: existing systems draw as before
+
+    system.CameraFadeDistance = 7.5f;
+    system.FillBatch( batch, glm::mat4( 1.f ) );
+    CHECK( batch.CameraFade == doctest::Approx( 7.5f ) );
+
+    json saved;
+    system.Serialize( saved );
+    CHECK( saved["CameraFadeDistance"].get<float>() == doctest::Approx( 7.5f ) );
+    ParticleSystem loaded;
+    loaded.Deserialize( saved );
+    CHECK( loaded.CameraFadeDistance == doctest::Approx( 7.5f ) );
+}
+
 namespace
 {
     // GPU mode without a renderer: StepGpu only runs the emitter and fills the step, which is what

@@ -2,6 +2,15 @@
 
 > Shown by Help > What's New, and once by itself whenever this page changes (ED-3). Newest first.
 
+## December 2026: particles fade at the lens
+
+- **Camera Fade Distance** (Particle System > Rendering, metres, 0 = off): particles fade out as they come within this distance of the camera, gone at the lens. A drifting cloud, smoke or snow system no longer puts a particle over the whole screen when one passes through the camera. Works for CPU and GPU systems and for shader graph particles (recompile a graph made before this to get it).
+
+## December 2026: ambient occlusion on far ground
+
+- Ambient occlusion no longer draws thin black dashes, a pixel tall, along ground a kilometre or more away. Its blur lost track of the depth there, where the depth buffer is only good to metres, and turned the pixels black; its depth tolerance now allows for the buffer's precision.
+- Ambient occlusion now fades out with distance where the depth buffer is too coarse for its radius (about 230 m to 460 m with the default 0.5 m radius and a 0.1 m near plane; further with a wider radius or a farther near plane). Nearer scenes look the same.
+
 ## December 2026: cloud quality
 
 - **Cloud Quality** (Background > Procedural Sky > Clouds; 0.25 to 4, 1 is what clouds were drawn at before): how finely the sky's clouds are drawn, for a sky that is the whole picture. Above 1 the clouds' picture has more pixels (the screen's own resolution at 4), every billow is shaded by the ones beside it, and the fine detail reaches further off. Below 1 it has fewer. The cloud pass costs about in proportion: at 5120×1440 on an RTX 4090 over a cloud sea, 1.5 ms at 1, 2.8 ms at 2 and 5.8 ms at 4. It can change while a scene plays without the clouds starting over.

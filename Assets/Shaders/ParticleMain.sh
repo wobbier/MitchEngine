@@ -13,7 +13,7 @@ SAMPLER2D(s_texParticle, 0);
 SAMPLER2D(s_sceneDepth, 1);
 
 uniform vec4 u_particleParams;   // z softness (view-space distance)
-uniform vec4 u_particleParams2;  // y 1 = additive (premultiply), z 1 = lit by the scene's lights
+uniform vec4 u_particleParams2;  // y 1 = additive (premultiply), z 1 = lit by the scene's lights, w camera fade distance
 uniform vec4 u_particleDepth;    // x P[2][2], y P[3][2], z orthographic, w depth range -1..1
 
 float sceneViewDepth(vec2 _uv)
@@ -41,6 +41,11 @@ void main()
 	if (u_particleParams.z > 0.0)
 	{
 		color.a *= clamp((sceneZ - particleZ) / u_particleParams.z, 0.0, 1.0);
+	}
+	if (u_particleParams2.w > 0.0)
+	{
+		// Camera fade: gone at the lens, whole from w metres out.
+		color.a *= smoothstep(0.0, u_particleParams2.w, particleZ);
 	}
 	if (color.a < 0.002)
 	{
