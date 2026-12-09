@@ -1,5 +1,7 @@
 #include "PCH.h"
 #include <doctest/doctest.h>
+// Real sockets: only builds with ME_SOCKETS have the UDP transport (WEB-18).
+#if USING( ME_SOCKETS )
 #include "Net/NetSession.h"
 #include "Net/UdpTransport.h"
 #include "NetHarness.h"
@@ -489,3 +491,5 @@ TEST_CASE( "Net: gameplay hears who joined and left and why, on the server and o
     CHECK( rude.ClientNet.GetClient()->GetDisconnectReason() == client[0].Reason );
     CHECK_NOTHROW( json( { { "Type", "NetDisconnected" }, { "Reason", client[0].Reason } } ).dump() );
 }
+
+#endif // USING( ME_SOCKETS )

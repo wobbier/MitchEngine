@@ -46,7 +46,7 @@ Multiplayer follows the Overwatch model: an authoritative server, client predict
 | `Source/Net/NetQuantize.h` | A float in a range at N bits, round-tripping within half a step (out of range clamps, NaN maps to the minimum). `Vector3` per component; quaternions as "smallest three", 2 + 3·N bits |
 | `Source/Net/NetTransport.h` | `INetTransport` (datagrams between `NetAddress`es). `LoopbackNetwork` + `LoopbackTransport` join worlds in one process. `ConditionedTransport` wraps any transport with `NetConditions` |
 | `Source/Net/NetConnection.h` | `NetConnection`, one end of a link, and `NetStats`; its blob channel (ME-323: `SendBlob` / `ReceiveBlob` / `CancelBlob`, `NetBlobSettings`, `NetBlobProgress`) |
-| `Source/Net/NetVersion.h` | What both sides must agree on: protocol, build (product name and version), C# script classes, mod set (the net-required mods, sent as `id@version` so a rejection lists the differences; MOD-3, protocol 5), placed entities (sorted GUIDs). FNV-1a hashes, the same on every platform |
+| `Source/Net/NetVersion.h` | What both sides must agree on: protocol, build (product name and version), C# script classes, mod set (the net-required mods, sent as `id@version` so a rejection lists the differences; MOD-3, protocol 5), placed entities (sorted GUIDs). FNV-1a hashes, the same on every platform; `FormatGoldenTests.cpp` pins the hashes and the Hello message's bytes (WEB-19) |
 | `Source/Net/NetCommands.h` | `InputCommand` (tick, buttons, 4 axes at 16 bits, view tick, optional absolute aim: yaw and pitch at 16 bits each), delta-coded lists of up to 16, and `NetCommandBuffer`, the server's per-client queue (with capped repeats; it follows a client's clock back) |
 | `Source/Net/NetClock.h` | The client's command-frame clock: adaptive target slack (NET-14), dilation up to ±5%, a resync beyond 8 ticks or more than a tick behind, and holding still through a stall |
 | `Source/Net/NetSession.h` | `NetServer` and `NetClient`: the handshake, commands up, and server reports down |
@@ -70,6 +70,7 @@ Multiplayer follows the Overwatch model: an authoritative server, client predict
 | `Source/Net/NetKillcam.h` | Killcams (ME-323 phase 2): `NetKillcam::Filter` / `Encode` cut the killer's view of the last seconds from the replay ring into ME-316 chunks, a blob each; `NetKillcamReceiver` puts them back into a `NetReplayMemorySource` as they arrive |
 | `Source/Cores/NetCore.h` | Engine-owned (`Engine::Net`): `Host` / `Connect` / `Close`, `IsActive` (until `Shutdown`) / `IsSessionLive` (until `Close` or the session's end), the frame hooks (they drive the transport's `Update`), the version of its world, `WriteReport` |
 | `Source/Net/UdpTransport.h` | `UdpTransport`: non-blocking IPv4 UDP (BSD sockets / Winsock). Addresses pack `(ip << 16) \| port`; `Resolve( "host:port" )`, `ToString` |
+| `Source/Net/NetTransportFactory.h` | `NetTransports` (WEB-18): the build's transport. `IsAvailable`, `Open( port, bind )` (an `OpenResult`: the transport or why not), `Resolve`, `ToString`, `GetPort`. `NetLaunch` and the editor's listen server open theirs here, never `UdpTransport` by name. Without `ME_SOCKETS` (the Lean flavor) there is no transport: `Open` returns none with the reason, `UdpTransport` isn't compiled, and `Player --server` / `--connect` exit with code 1 and `Net: --connect: this build has no network sockets (...)` |
 | `Source/Components/Networking/SingletonInput.h` | A world's sampled input (ME-297, a world singleton): the networked actions' command layout, the local command, `Net.Press` holds and the `Net.SetAim` aim |
 | `Modules/Havana/Source/Editor/NetPlay.h` | Play In Editor over the network (NET-7): the listen server in the editor, the child client Players (started, read, driven over stdin, stopped, reaped), the live link conditions, the toolbar's Net popup |
 | `Modules/Havana/Source/Widgets/NetDebuggerWidget.h` | Havana's Net Debugger panel (NET-7): the PIE session (settings, condition sliders, children with Stop / Start / Restart, the listen server's connections and top-bandwidth entities) and each child's own Net Debugger, asked over its stdin |
@@ -644,6 +645,7 @@ Phases: 1 the blob channel, 2 the ring and encoder, 3 the replay world and prese
 - **Platforms:**
   - Winsock on Windows: `PCH.h` includes `winsock2.h` before `Windows.h`, `Ws2_32.lib` links by pragma, and `SIO_UDP_CONNRESET` is off.
   - BSD sockets on Linux and macOS.
+  - Only with `ME_SOCKETS` (targets with `HasSockets`; not the Lean flavor): sessions open it through `NetTransports::Open` (`Net/NetTransportFactory.h`), and a build without sockets compiles none of it.
 - **Binding:** no `SO_REUSEADDR`, so a second process can't silently share a port.
 - **Conditions:** `--net-lag` and the other `--net-*` options wrap the socket in a `ConditionedTransport`. `NetCore` drives `Update` from `Receive`, `EndTick` and `Flush`, so held packets go out at frame resolution. A `ConditionedTransport` can condition what arrives as well (`SetInboundConditions`: its own random sequence, arrivals held from the time `Update` last saw, handed out once due, everything held handed out at once when it's turned off), so one end can make the whole link bad: the editor's listen server (NET-7 PIE) conditions both directions in its own process, and `SetConditions( ..., false )` changes either live without restarting the random sequence.
 
@@ -934,7 +936,7 @@ The viewer (ME-316 phase 3):
 
 ## How to Extend
 
-- **A real transport (Steam, NET-9):** implement `INetTransport` as `UdpTransport` does. `Update` can stay empty (`NetCore` calls it anyway), and `NetConnection` doesn't change. Map the transport's peer identities to stable `NetAddress`es: replies must come from the address the client connected to.
+- **A real transport (Steam, NET-9; the browser's):** implement `INetTransport` as `UdpTransport` does and return it from `NetTransports::Open` under its own build flag. `Update` can stay empty (`NetCore` calls it anyway), and `NetConnection` doesn't change. Map the transport's peer identities to stable `NetAddress`es: replies must come from the address the client connected to.
 - **Bigger messages:** need fragmentation (a reliable slice stream). Until then, keep replicated state under 1 KB a message. Snapshots defer entities past their 900-byte budget; NET-4 adds priorities.
 - **A replicated component field:** add `.Replicated()` to its `ME_FIELD`. Clients apply it from the snapshot at the render tick.
 - **A networked script:** mark fields `[Replicated]` / `[Predicted]` and methods `[ServerRpc]` / `[ClientRpc]` in a `partial` `Script`, write `On{Name}` handlers, read input with `Net.Command(Entity)`, and mark the actions it reads `"Networked": true` in the `.inputactions`.

@@ -9,7 +9,7 @@
 
 class IWindow;
 class NetCore;
-class UdpTransport;
+class INetTransport;
 class ConditionedTransport;
 class ReplayViewer;
 
@@ -19,6 +19,8 @@ class ReplayViewer;
 //   --server [port]          host on UDP port (7777 when omitted, 0 = any free port), every interface;
 //                            a headless Server build hosts without it too (ME-308), unless it connects
 //   --connect host:port      join a server (IPv4 address or name)
+//                            (a build without sockets, ME_SOCKETS off, refuses --server and --connect:
+//                            the run exits with an error)
 //   --net-lag ms             hold this side's packets back (one way; both sides: double it for RTT)
 //   --net-jitter ms          +/- around the lag
 //   --net-loss f             drop this fraction of this side's packets (0.05, or 5%)
@@ -125,7 +127,8 @@ private:
 
     IWindow* m_window = nullptr;
     std::string m_title;
-    std::unique_ptr<UdpTransport> m_socket;
+    // The build's transport (NetTransports::Open).
+    std::unique_ptr<INetTransport> m_socket;
     std::unique_ptr<ConditionedTransport> m_conditioned;
     std::string m_reportPath;
     // --replay: opens the file and starts the playback with the --replay-* options.

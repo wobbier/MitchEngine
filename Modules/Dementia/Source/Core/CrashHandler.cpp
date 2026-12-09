@@ -16,11 +16,15 @@
 #include <windows.h>
 #include <DbgHelp.h>
 #pragma comment(lib, "Dbghelp.lib")
-#elif !USING( ME_PLATFORM_WINDOWS )
+#elif USING( ME_PLATFORM_LINUX ) || USING( ME_PLATFORM_MACOS )
 #include <csignal>
 #include <execinfo.h>
 #include <fcntl.h>
 #include <unistd.h>
+#elif USING( ME_PLATFORM_UWP )
+// No crash handler: the OS reports the crash.
+#else
+#error "No branch for this platform: name it (Tools/LintPlatformBranches.py)"
 #endif
 
 namespace
@@ -35,8 +39,10 @@ namespace
         std::tm localTime{};
 #if USING( ME_PLATFORM_WINDOWS )
         if( localtime_s( &localTime, &now ) != 0 )
-#else
+#elif USING( ME_PLATFORM_POSIX )
         if( !localtime_r( &now, &localTime ) )
+#else
+#error "No branch for this platform: name it (Tools/LintPlatformBranches.py)"
 #endif
         {
             return std::to_string( now );
@@ -108,7 +114,7 @@ namespace
         CLog::GetInstance().Flush();
         return EXCEPTION_EXECUTE_HANDLER;
     }
-#elif !USING( ME_PLATFORM_WINDOWS )
+#elif USING( ME_PLATFORM_LINUX ) || USING( ME_PLATFORM_MACOS )
     alignas( 16 ) char s_alternateStack[64 * 1024];
 
     const char* SignalName( int signal )
@@ -169,6 +175,9 @@ namespace
         // SA_RESETHAND restored the default action; re-raise for a core dump / correct exit code.
         raise( signal );
     }
+#elif USING( ME_PLATFORM_UWP )
+#else
+#error "No branch for this platform: name it (Tools/LintPlatformBranches.py)"
 #endif
 }
 
@@ -183,10 +192,12 @@ namespace CrashHandler
         // it) still get their own names.
 #if USING( ME_PLATFORM_WIN64 )
         const std::string stamp = MakeTimestamp() + "_" + std::to_string( GetCurrentProcessId() );
-#elif !USING( ME_PLATFORM_WINDOWS )
+#elif USING( ME_PLATFORM_LINUX ) || USING( ME_PLATFORM_MACOS )
         const std::string stamp = MakeTimestamp() + "_" + std::to_string( getpid() );
-#else
+#elif USING( ME_PLATFORM_UWP )
         const std::string stamp = MakeTimestamp();
+#else
+#error "No branch for this platform: name it (Tools/LintPlatformBranches.py)"
 #endif
         s_reportPath = ( std::filesystem::path( crashDirectory ) / ( "crash_" + stamp + ".txt" ) ).string();
         s_dumpPath = ( std::filesystem::path( crashDirectory ) / ( "crash_" + stamp + ".dmp" ) ).string();
@@ -201,7 +212,7 @@ namespace CrashHandler
 
 #if USING( ME_PLATFORM_WIN64 )
         SetUnhandledExceptionFilter( &OnUnhandledException );
-#elif !USING( ME_PLATFORM_WINDOWS )
+#elif USING( ME_PLATFORM_LINUX ) || USING( ME_PLATFORM_MACOS )
         stack_t alternateStack{};
         alternateStack.ss_sp = s_alternateStack;
         alternateStack.ss_size = sizeof( s_alternateStack );
@@ -219,6 +230,9 @@ namespace CrashHandler
         {
             sigaction( signal, &action, nullptr );
         }
+#elif USING( ME_PLATFORM_UWP )
+#else
+#error "No branch for this platform: name it (Tools/LintPlatformBranches.py)"
 #endif
     }
 
@@ -273,8 +287,11 @@ namespace CrashHandler
         CLog::GetInstance().Flush();
 #if USING( ME_PLATFORM_WIN64 )
         RaiseException( EXCEPTION_ACCESS_VIOLATION, 0, 0, nullptr );
-#elif !USING( ME_PLATFORM_WINDOWS )
+#elif USING( ME_PLATFORM_LINUX ) || USING( ME_PLATFORM_MACOS )
         raise( SIGSEGV );
+#elif USING( ME_PLATFORM_UWP )
+#else
+#error "No branch for this platform: name it (Tools/LintPlatformBranches.py)"
 #endif
         std::abort();
     }

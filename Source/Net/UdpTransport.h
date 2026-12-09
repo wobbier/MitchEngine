@@ -1,10 +1,17 @@
 #pragma once
+#include "Dementia.h"
 #include "Net/NetTransport.h"
 #include <cstdint>
 #include <string>
 
+#if !USING( ME_SOCKETS )
+#error UdpTransport needs sockets (ME_SOCKETS): open transports through Net/NetTransportFactory.h
+#endif
+
 // UDP over IPv4 (NET-5): a plain socket datagram transport for LAN and dedicated servers.
 // NetConnection already does acks, ordering and the reliable stream, so this only moves packets.
+// Sessions open it through NetTransports::Open (Net/NetTransportFactory.h); it is compiled only
+// with ME_SOCKETS.
 // Addresses pack the IPv4 address and port as (ip << 16) | port, host byte order: the address a
 // client connects to is exactly the From its replies carry (IPv6 doesn't fit in a NetAddress).
 // Non-blocking: Receive returns false once nothing more has arrived.

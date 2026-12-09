@@ -48,7 +48,8 @@ Class& operator=(Class&&) = delete;
 #define ME_COMPILER_CLANG NOT_IN_USE
 #endif
 
-#if defined( __GNUC__ )
+// Clang (and Emscripten's em++) defines __GNUC__ too: GCC is only GCC.
+#if defined( __GNUC__ ) && !defined( __clang__ )
 #define ME_COMPILER_GCC IN_USE
 #else
 #define ME_COMPILER_GCC NOT_IN_USE
@@ -103,6 +104,13 @@ Class& operator=(Class&&) = delete;
 #define ME_PLATFORM_LINUX IN_USE
 #else
 #define ME_PLATFORM_LINUX NOT_IN_USE
+#endif
+
+// The browser build (WebAssembly through Emscripten; ME-435). No configuration defines it yet.
+#if defined( DEFINE_ME_PLATFORM_WEB )
+#define ME_PLATFORM_WEB IN_USE
+#else
+#define ME_PLATFORM_WEB NOT_IN_USE
 #endif
 
 #if defined( DEFINE_ME_EDITOR )
@@ -161,6 +169,29 @@ Class& operator=(Class&&) = delete;
 #define ME_PHYSICS_3D NOT_IN_USE
 #endif
 
+// Build capabilities (Docs/Build-System.md): on unless the target lacks them (the Lean flavor; the
+// browser build has no raw sockets or child processes either). ME_SOCKETS: the UDP transport
+// (Net/NetTransportFactory.h). ME_PROCESSES: starting child processes (Utils/PlatformUtils.h).
+#if defined( DEFINE_ME_NO_SOCKETS )
+#define ME_SOCKETS NOT_IN_USE
+#else
+#define ME_SOCKETS IN_USE
+#endif
+
+#if defined( DEFINE_ME_NO_PROCESSES )
+#define ME_PROCESSES NOT_IN_USE
+#else
+#define ME_PROCESSES IN_USE
+#endif
+
+// ME_THREADS: the engine may start threads of its own. Off (a target without HasThreads), the build
+// is always in the no-threads mode (Jobs::IsNoThreads, Jobs/ThreadMode.h).
+#if defined( DEFINE_ME_NO_THREADS )
+#define ME_THREADS NOT_IN_USE
+#else
+#define ME_THREADS IN_USE
+#endif
+
 // RenderDoc's in-app API (Moonlight/Source/Debug/RenderDocManager.h; F11 captures). Windows: on
 // when the generator found RenderDoc installed. Linux: compiled in outside Retail, and in the
 // Profile build (Retail with the profilers). Compiled in is not loaded: librenderdoc.so is
@@ -187,6 +218,9 @@ Class& operator=(Class&&) = delete;
 #endif
 
 #define ME_PLATFORM_WINDOWS USE_IF( USING( ME_PLATFORM_WIN64 ) || USING( ME_PLATFORM_UWP ) )
+// A POSIX C library (unistd, pthreads, clock_gettime, localtime_r). Not a promise of signals,
+// backtraces or /proc: branches using those name their platforms (Tools/LintPlatformBranches.py).
+#define ME_PLATFORM_POSIX   USE_IF( USING( ME_PLATFORM_LINUX ) || USING( ME_PLATFORM_MACOS ) || USING( ME_PLATFORM_WEB ) )
 #define ME_EDITOR_WIN64     USE_IF( USING( ME_EDITOR ) && USING( ME_PLATFORM_WIN64 ) )
 #define ME_EDITOR_MACOS     USE_IF( USING( ME_EDITOR ) && USING( ME_PLATFORM_MACOS ) )
 #define ME_SCRIPTING        USE_IF( USING( ME_DOTNET ) )

@@ -8,7 +8,7 @@
 #include <DbgHelp.h>
 #pragma comment(lib, "Dbghelp.lib")
 #endif
-#else
+#elif USING( ME_PLATFORM_LINUX ) || USING( ME_PLATFORM_MACOS )
 #include <execinfo.h>
 #include <dlfcn.h>
 #include <cxxabi.h>
@@ -20,6 +20,8 @@
 #include <sys/sysctl.h>
 #include <sys/types.h>
 #endif
+#else
+#error "No branch for this platform: name it (Tools/LintPlatformBranches.py)"
 #endif
 
 namespace StackTrace
@@ -63,7 +65,7 @@ namespace StackTrace
     {
         return "  (stack traces are unavailable on this platform)\n";
     }
-#else
+#elif USING( ME_PLATFORM_LINUX ) || USING( ME_PLATFORM_MACOS )
     std::string CaptureString( int skipFrames, int maxFrames )
     {
         std::ostringstream output;
@@ -97,6 +99,8 @@ namespace StackTrace
         }
         return output.str();
     }
+#else
+#error "No branch for this platform: name it (Tools/LintPlatformBranches.py)"
 #endif
 }
 
@@ -119,7 +123,7 @@ namespace Debugger
         }
         return ( info.kp_proc.p_flag & P_TRACED ) != 0;
     }
-#else
+#elif USING( ME_PLATFORM_LINUX )
     bool IsAttached()
     {
         std::ifstream status( "/proc/self/status" );
@@ -133,5 +137,7 @@ namespace Debugger
         }
         return false;
     }
+#else
+#error "No branch for this platform: name it (Tools/LintPlatformBranches.py)"
 #endif
 }

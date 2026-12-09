@@ -7,6 +7,9 @@
 
 namespace PlatformUtils
 {
+    // The process calls (RunProcess, SystemCall, RunCommand, RunDetached, and the file manager and
+    // code editor openers) start nothing in a build without ME_PROCESSES (the Lean flavor):
+    // RunCommand returns -1 there.
     void RunProcess( const Path& inFilePath, const std::string& inArgs = "" );
 
     void SystemCall( const Path& inFilePath, const std::string& inArgs = "", bool inRunFromDirectory = true );

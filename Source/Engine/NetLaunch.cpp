@@ -10,7 +10,7 @@
 #include "Net/NetReplayDump.h"
 #include "Net/NetReplayTimeline.h"
 #include "Net/NetVersion.h"
-#include "Net/UdpTransport.h"
+#include "Net/NetTransportFactory.h"
 #include "Components/Networking/NetIdentity.h"
 #include "Components/Networking/SingletonInput.h"
 #include "Components/Transform.h"
@@ -266,6 +266,14 @@ bool NetLaunch::Start( NetCore& InNet, uint16_t InTickRate, IWindow* InWindow, c
         return StartReplay( InNet );
     }
 
+    // WEB-18: sessions open the build's transport; a build without one (Lean) can't host or join.
+    if( !NetTransports::IsAvailable() )
+    {
+        m_error = std::string( host ? "--server" : "--connect" ) + ": " + NetTransports::GetUnavailableReason();
+        Say( CLog::LogType::Error, "Net: " + m_error );
+        return false;
+    }
+
     NetAddress server = 0;
     uint16_t port = 0;
     if( host )
@@ -283,7 +291,7 @@ bool NetLaunch::Start( NetCore& InNet, uint16_t InTickRate, IWindow* InWindow, c
     else
     {
         const std::string target = CommandLine::GetString( "--connect" );
-        server = UdpTransport::Resolve( target );
+        server = NetTransports::Resolve( target );
         if( server == 0 )
         {
             m_error = "--connect " + target + ": expected host:port (IPv4 or a name that resolves to one)";
@@ -292,13 +300,15 @@ bool NetLaunch::Start( NetCore& InNet, uint16_t InTickRate, IWindow* InWindow, c
         }
     }
 
-    m_socket = std::make_unique<UdpTransport>( port );
-    if( !m_socket->IsOpen() )
+    NetTransports::OpenResult opened = NetTransports::Open( port );
+    if( !opened.Transport )
     {
-        m_error = "the UDP socket didn't open: " + m_socket->GetError();
+        m_error = opened.Error;
         Say( CLog::LogType::Error, "Net: " + m_error );
         return false;
     }
+    m_socket = std::move( opened.Transport );
+    const uint16_t boundPort = NetTransports::GetPort( m_socket->GetAddress() );
 
     // Conditions apply to what this side sends.
     NetConditions conditions;
@@ -320,8 +330,8 @@ bool NetLaunch::Start( NetCore& InNet, uint16_t InTickRate, IWindow* InWindow, c
     if( host )
     {
         InNet.Host( *transport, InTickRate );
-        Say( CLog::LogType::Info, "Net: hosting on UDP port " + std::to_string( m_socket->GetPort() ) + " at " + std::to_string( InTickRate ) + " Hz" + conditioned );
-        ShowRole( "server :" + std::to_string( m_socket->GetPort() ) );
+        Say( CLog::LogType::Info, "Net: hosting on UDP port " + std::to_string( boundPort ) + " at " + std::to_string( InTickRate ) + " Hz" + conditioned );
+        ShowRole( "server :" + std::to_string( boundPort ) );
         StartRecording( InNet );
     }
     else
@@ -331,8 +341,8 @@ bool NetLaunch::Start( NetCore& InNet, uint16_t InTickRate, IWindow* InWindow, c
             Say( CLog::LogType::Warning, "Net: --record-replay records on the server; a client doesn't record yet" );
         }
         InNet.Connect( *transport, server );
-        Say( CLog::LogType::Info, "Net: connecting to " + UdpTransport::ToString( server ) + conditioned );
-        ShowRole( "connecting to " + UdpTransport::ToString( server ) );
+        Say( CLog::LogType::Info, "Net: connecting to " + NetTransports::ToString( server ) + conditioned );
+        ShowRole( "connecting to " + NetTransports::ToString( server ) );
     }
     return true;
 }

@@ -1,4 +1,6 @@
 #include "PCH.h"
+// Only builds with sockets have the UDP transport (WEB-18; Net/NetTransportFactory.h).
+#if USING( ME_SOCKETS )
 #include "Net/UdpTransport.h"
 #include <cstring>
 
@@ -8,7 +10,7 @@
 #ifndef SIO_UDP_CONNRESET
 #define SIO_UDP_CONNRESET _WSAIOW( IOC_VENDOR, 12 )
 #endif
-#else
+#elif USING( ME_PLATFORM_LINUX ) || USING( ME_PLATFORM_MACOS )
 #include <arpa/inet.h>
 #include <cerrno>
 #include <fcntl.h>
@@ -16,6 +18,8 @@
 #include <netinet/in.h>
 #include <sys/socket.h>
 #include <unistd.h>
+#else
+#error "UdpTransport: no sockets for this platform"
 #endif
 
 namespace
@@ -56,7 +60,7 @@ namespace
     {
         closesocket( InSocket );
     }
-#else
+#elif USING( ME_PLATFORM_LINUX ) || USING( ME_PLATFORM_MACOS )
     using NativeSocket = int;
     const NativeSocket kInvalidSocket = -1;
     using AddressLength = socklen_t;
@@ -89,6 +93,8 @@ namespace
     {
         close( InSocket );
     }
+#else
+#error "UdpTransport: no sockets for this platform"
 #endif
 
     NativeSocket ToNative( uint64_t InSocket )
@@ -175,9 +181,11 @@ UdpTransport::UdpTransport( uint16_t InPort, const std::string& InBindAddress )
     BOOL reportResets = FALSE;
     DWORD returned = 0;
     WSAIoctl( native, SIO_UDP_CONNRESET, &reportResets, sizeof( reportResets ), nullptr, 0, &returned, nullptr, nullptr );
-#else
+#elif USING( ME_PLATFORM_LINUX ) || USING( ME_PLATFORM_MACOS )
     const int flags = fcntl( native, F_GETFL, 0 );
     const bool blockingOff = flags >= 0 && fcntl( native, F_SETFL, flags | O_NONBLOCK ) == 0;
+#else
+#error "UdpTransport: no sockets for this platform"
 #endif
     if( !blockingOff )
     {
@@ -337,3 +345,5 @@ std::string UdpTransport::ToString( NetAddress InAddress )
     return std::to_string( ( ipv4 >> 24 ) & 0xFF ) + "." + std::to_string( ( ipv4 >> 16 ) & 0xFF ) + "." + std::to_string( ( ipv4 >> 8 ) & 0xFF ) + "."
         + std::to_string( ipv4 & 0xFF ) + ":" + std::to_string( InAddress & 0xFFFF );
 }
+
+#endif // USING( ME_SOCKETS )

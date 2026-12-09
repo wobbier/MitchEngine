@@ -13,7 +13,7 @@
 #include "Engine/Project.h"
 #include "Engine/World.h"
 #include "JSON.h"
-#include "Net/UdpTransport.h"
+#include "Net/NetTransportFactory.h"
 #include "Utils/EditorConfig.h"
 #include "World/Scene.h"
 #include "Editor/EditorActions.h"
@@ -274,14 +274,13 @@ bool NetPlay::Start( NetCore& InNet, uint16_t InTickRate, std::string& OutError 
     }
 
     // The listen server: loopback only, any free port, conditioned both ways at this end.
-    m_socket = std::make_unique<UdpTransport>( 0, "127.0.0.1" );
-    if( !m_socket->IsOpen() )
+    NetTransports::OpenResult opened = NetTransports::Open( 0, "127.0.0.1" );
+    if( !opened.Transport )
     {
-        const std::string why = m_socket->GetError();
-        m_socket.reset();
-        return fail( "the UDP socket didn't open: " + why );
+        return fail( opened.Error );
     }
-    m_port = m_socket->GetPort();
+    m_socket = std::move( opened.Transport );
+    m_port = NetTransports::GetPort( m_socket->GetAddress() );
     // Seeded once a session (--net-seed, each direction its own sequence); live changes carry on.
     m_conditioned = std::make_unique<ConditionedTransport>( *m_socket, m_settings.Conditions );
     ApplyConditions( true );

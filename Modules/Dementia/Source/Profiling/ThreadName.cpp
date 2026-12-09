@@ -4,8 +4,10 @@
 
 #if USING( ME_PLATFORM_WINDOWS )
 #include <windows.h>
-#else
+#elif USING( ME_PLATFORM_POSIX )
 #include <pthread.h>
+#else
+#error "No branch for this platform: name it (Tools/LintPlatformBranches.py)"
 #endif
 
 namespace Profiling
@@ -22,10 +24,12 @@ namespace Profiling
         SetThreadDescription( GetCurrentThread(), wide.c_str() );
 #elif USING( ME_PLATFORM_MACOS )
         pthread_setname_np( InName );
-#else
-        // Linux: at most 15 characters plus the terminator, or the call fails.
+#elif USING( ME_PLATFORM_LINUX )
+        // At most 15 characters plus the terminator, or the call fails.
         const std::string name = std::string( InName ).substr( 0, 15 );
         pthread_setname_np( pthread_self(), name.c_str() );
+#else
+#error "No branch for this platform: name it (Tools/LintPlatformBranches.py)"
 #endif
     }
 }

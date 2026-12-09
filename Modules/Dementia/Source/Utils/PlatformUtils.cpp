@@ -1,4 +1,9 @@
 #include <Utils/PlatformUtils.h>
+#include "Dementia.h"
+
+#if !defined( ME_PROCESSES )
+#error "Dementia.h predates ME_PROCESSES: a stale precompiled header"
+#endif
 
 #if USING( ME_PLATFORM_WIN64 )
 #include <processthreadsapi.h>
@@ -17,13 +22,15 @@
 #include <unistd.h>
 #endif
 
+// Starting child processes compiles only with ME_PROCESSES (PlatformUtils.h).
+
 #if USING( ME_PLATFORM_MACOS )
 #include <mach/mach.h>
 #endif
 
 void PlatformUtils::RunProcess( const Path& inFilePath, const std::string& inArgs /*= ""*/ )
 {
-#if USING( ME_PLATFORM_WIN64 )
+#if USING( ME_PROCESSES ) && USING( ME_PLATFORM_WIN64 )
     STARTUPINFO si;
     PROCESS_INFORMATION pi;
 
@@ -47,12 +54,22 @@ void PlatformUtils::RunProcess( const Path& inFilePath, const std::string& inArg
     // Close process and thread handles. 
     CloseHandle( pi.hProcess );
     CloseHandle( pi.hThread );
+#elif !USING( ME_PROCESSES ) || USING( ME_PLATFORM_UWP ) || USING( ME_PLATFORM_MACOS ) || USING( ME_PLATFORM_LINUX )
+    // Windows only so far.
+    ( void )inFilePath;
+    ( void )inArgs;
+#else
+#error "PlatformUtils::RunProcess: no child processes for this platform"
 #endif
 }
 
 void PlatformUtils::SystemCall( const Path& inFilePath, const std::string& inArgs /*= ""*/, bool inRunFromDirectory /*= true*/ )
 {
-#if USING( ME_PLATFORM_WIN64 )
+#if !USING( ME_PROCESSES ) || USING( ME_PLATFORM_UWP )
+    ( void )inFilePath;
+    ( void )inArgs;
+    ( void )inRunFromDirectory;
+#elif USING( ME_PLATFORM_WIN64 )
     auto p = std::filesystem::current_path();
     std::string ProgramPath( std::string( p.generic_string() ) );
     if( inFilePath.IsFile && inRunFromDirectory )
@@ -77,9 +94,12 @@ void PlatformUtils::SystemCall( const Path& inFilePath, const std::string& inArg
     CloseHandle( pi.hProcess );
     CloseHandle( pi.hThread );
     SetCurrentDirectory( StringUtils::ToWString( ProgramPath ).c_str() );
-#else
+#elif USING( ME_PLATFORM_LINUX ) || USING( ME_PLATFORM_MACOS )
+    ( void )inRunFromDirectory;
     std::string progArgs = "\"" + inFilePath.FullPath + "\" " + inArgs;
     [[maybe_unused]] const int status = std::system( progArgs.c_str() ); // No result to report: the call returns void.
+#else
+#error "PlatformUtils::SystemCall: no child processes for this platform"
 #endif
 }
 
@@ -95,14 +115,21 @@ int PlatformUtils::RunCommand( const std::string& inCommand, std::string& OutOut
 
 int PlatformUtils::RunCommand( const std::string& inCommand, const std::function<void( const std::string& )>& inOnLine )
 {
+#if !USING( ME_PROCESSES ) || USING( ME_PLATFORM_UWP )
+    ( void )inCommand;
+    ( void )inOnLine;
+    return -1;
+#elif USING( ME_PLATFORM_WIN64 ) || USING( ME_PLATFORM_LINUX ) || USING( ME_PLATFORM_MACOS )
 #if USING( ME_PLATFORM_WIN64 )
     // cmd /c strips the first and last quote of a line holding more than one quoted token, which
     // breaks a quoted program path followed by quoted arguments; an outer pair takes the hit.
     const std::string command = "\"" + inCommand + " 2>&1\"";
     FILE* pipe = _popen( command.c_str(), "r" );
-#else
+#elif USING( ME_PLATFORM_LINUX ) || USING( ME_PLATFORM_MACOS )
     const std::string command = inCommand + " 2>&1";
     FILE* pipe = popen( command.c_str(), "r" );
+#else
+#error "PlatformUtils::RunCommand: no child processes for this platform"
 #endif
     if( !pipe )
     {
@@ -130,9 +157,14 @@ int PlatformUtils::RunCommand( const std::string& inCommand, const std::function
     }
 #if USING( ME_PLATFORM_WIN64 )
     return _pclose( pipe );
-#else
+#elif USING( ME_PLATFORM_LINUX ) || USING( ME_PLATFORM_MACOS )
     const int status = pclose( pipe );
     return WIFEXITED( status ) ? WEXITSTATUS( status ) : -1;
+#else
+#error "PlatformUtils::RunCommand: no child processes for this platform"
+#endif
+#else
+#error "PlatformUtils::RunCommand: no child processes for this platform"
 #endif
 }
 
@@ -168,23 +200,32 @@ namespace
 
 void PlatformUtils::RunDetached( const std::string& inCommand )
 {
-#if USING( ME_PLATFORM_WIN64 )
+#if !USING( ME_PROCESSES ) || USING( ME_PLATFORM_UWP )
+    // An app container (UWP) starts no processes either.
+    ( void )inCommand;
+#elif USING( ME_PLATFORM_WIN64 )
     std::system( ( "start \"\" " + inCommand ).c_str() );
 #elif USING( ME_PLATFORM_LINUX ) || USING( ME_PLATFORM_MACOS )
     // Backgrounded by the shell: the status only says whether the shell started.
     [[maybe_unused]] const int status = std::system( ( inCommand + " >/dev/null 2>&1 &" ).c_str() );
+#else
+#error "PlatformUtils::RunDetached: no child processes for this platform"
 #endif
 }
 
 
 void PlatformUtils::OpenFile( const Path& inFilePath )
 {
-#if USING( ME_PLATFORM_WIN64 )
+#if !USING( ME_PROCESSES ) || USING( ME_PLATFORM_UWP )
+    ( void )inFilePath;
+#elif USING( ME_PLATFORM_WIN64 )
     ShellExecute( NULL, L"open", StringUtils::ToWString( inFilePath.FullPath ).c_str(), NULL, NULL, SW_SHOWDEFAULT );
 #elif USING( ME_PLATFORM_MACOS )
     RunDetached( "open " + ShellQuote( inFilePath.FullPath ) );
 #elif USING( ME_PLATFORM_LINUX )
     RunDetached( "xdg-open " + ShellQuote( inFilePath.FullPath ) );
+#else
+#error "PlatformUtils::OpenFile: no file opener for this platform"
 #endif
 }
 
@@ -192,25 +233,33 @@ void PlatformUtils::OpenFile( const Path& inFilePath )
 void PlatformUtils::OpenFolder( const Path& inFolderPath )
 {
     const std::string folder = inFolderPath.IsFolder ? inFolderPath.FullPath : std::string( inFolderPath.GetDirectory() );
-#if USING( ME_PLATFORM_WIN64 )
+#if !USING( ME_PROCESSES ) || USING( ME_PLATFORM_UWP )
+    ( void )folder;
+#elif USING( ME_PLATFORM_WIN64 )
     ShellExecute( NULL, L"open", StringUtils::ToWString( folder ).c_str(), NULL, NULL, SW_SHOWDEFAULT );
 #elif USING( ME_PLATFORM_MACOS )
     RunDetached( "open " + ShellQuote( folder ) );
 #elif USING( ME_PLATFORM_LINUX )
     RunDetached( "xdg-open " + ShellQuote( folder ) );
+#else
+#error "PlatformUtils::OpenFolder: no file manager for this platform"
 #endif
 }
 
 
 void PlatformUtils::ShowInFileManager( const Path& inFilePath )
 {
-#if USING( ME_PLATFORM_WIN64 )
+#if !USING( ME_PROCESSES ) || USING( ME_PLATFORM_UWP )
+    ( void )inFilePath;
+#elif USING( ME_PLATFORM_WIN64 )
     const std::wstring arguments = L"/select,\"" + StringUtils::ToWString( inFilePath.FullPath ) + L"\"";
     ShellExecute( NULL, L"open", L"explorer.exe", arguments.c_str(), NULL, SW_SHOWDEFAULT );
 #elif USING( ME_PLATFORM_MACOS )
     RunDetached( "open -R " + ShellQuote( inFilePath.FullPath ) );
-#else
+#elif USING( ME_PLATFORM_LINUX )
     OpenFolder( inFilePath );
+#else
+#error "PlatformUtils::ShowInFileManager: no file manager for this platform"
 #endif
 }
 
@@ -237,9 +286,11 @@ namespace
         const std::string command = custom ? custom : inFallback;
         std::free( custom );
         return command;
-#else
+#elif USING( ME_PLATFORM_POSIX )
         const char* custom = std::getenv( "ME_CODE_EDITOR" );
         return custom ? custom : inFallback;
+#else
+#error "CodeEditorTemplate: no environment lookup for this platform"
 #endif
     }
 }
@@ -370,7 +421,9 @@ uint64_t PlatformUtils::GetProcessMemoryBytes()
     const bool read = std::fscanf( statm, "%llu %llu", &pages, &resident ) == 2;
     std::fclose( statm );
     return read ? static_cast<uint64_t>( resident ) * static_cast<uint64_t>( sysconf( _SC_PAGESIZE ) ) : 0;
-#else
+#elif USING( ME_PLATFORM_UWP )
     return 0;
+#else
+#error "PlatformUtils::GetProcessMemoryBytes: no resident-size query for this platform"
 #endif
 }

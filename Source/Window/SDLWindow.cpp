@@ -25,8 +25,10 @@
 #undef Window
 #undef None  // X.h defines `#define None 0L` which breaks enum values like eKeyState::None
 
-#else
+#elif USING( ME_PLATFORM_WINDOWS ) || USING( ME_PLATFORM_MACOS )
 #include <SDL_syswm.h>
+#else
+#error "SDLWindow: no native window info for this platform"
 #endif
 
 #include <bgfx/bgfx.h>
@@ -1138,19 +1140,13 @@ void SDLWindow::SetWindow( SDL_Window* window )
     }
     printf("Subsystem: %d\n", wmi.subsystem);
 
-#if USING( ME_PLATFORM_WIN64 )
+#if USING( ME_PLATFORM_WINDOWS )
     NativeDisplay = nullptr;
     NativeWindow = wmi.info.win.window;
-#endif
-#if USING( ME_PLATFORM_MACOS )
+#elif USING( ME_PLATFORM_MACOS )
     NativeDisplay = nullptr;
     NativeWindow = wmi.info.cocoa.window;
-#endif
-#if USING( ME_PLATFORM_UWP )
-    NativeDisplay = nullptr;
-    NativeWindow = wmi.info.win.window;
-#endif
-#if USING( ME_PLATFORM_LINUX )
+#elif USING( ME_PLATFORM_LINUX )
     switch (wmi.subsystem)
     {
         case SDL_SYSWM_WAYLAND:
@@ -1169,6 +1165,8 @@ void SDLWindow::SetWindow( SDL_Window* window )
             printf("Unhandled SDL WM subsystem: %d\n", (int)wmi.subsystem);
             break;
     }
+#else
+#error "SDLWindow::SetWindow: no native window handle for this platform"
 #endif
 }
 

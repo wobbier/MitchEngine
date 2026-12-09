@@ -10,7 +10,7 @@
 #if USING( ME_EDITOR )
 
 class NetCore;
-class UdpTransport;
+class INetTransport;
 
 // NET-7, Play In Editor over the network: with Clients above 0, Play hosts a listen server in the
 // editor (its game world is the server's, its Game View the authoritative world; the engine's
@@ -160,7 +160,7 @@ private:
     Settings m_settings;
     int m_pendingClients = -1;
     std::string m_pendingArgs;
-    std::unique_ptr<UdpTransport> m_socket;
+    std::unique_ptr<INetTransport> m_socket;
     std::unique_ptr<ConditionedTransport> m_conditioned;
     NetCore* m_net = nullptr;
     bool m_hosting = false;

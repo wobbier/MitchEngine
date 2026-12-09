@@ -9,7 +9,8 @@
 // ran under it. Install() puts the engine's handler in place of the runtime's (ScriptEngine::Init
 // calls it once the runtime is up, Engine::Run again before the loop); the loop polls Requested()
 // and quits through Engine::Quit, so the world, the net session (a Disconnect to every client)
-// and the runtime shut down in order. Windows keeps SDL's handling (no-op here).
+// and the runtime shut down in order. Linux and macOS only: elsewhere (Windows) SDL's handling stays
+// and these are no-ops.
 namespace QuitSignals
 {
     void Install();

@@ -2,7 +2,7 @@
 
 MitchEngine is a C++20 game engine organized as a small set of static-library modules around an ECS runtime. A singleton `Engine` owns the window, renderer, job system, and `World`; games subclass `Game` and are wired in with the `ME_APPLICATION_MAIN` macro. This doc covers the module layout, the engine lifecycle (init → frame loop → shutdown), the split between engine-owned and scene-loaded cores, and the compile-time feature-flag system that gates everything else.
 
-> Verified against engine commit 7e869c6e, 2026-10-09; engine-owned cores and physics against 8fdd99b1, 2026-10-09; animation against 07617c5f, 2026-10-09; audio against afce7083, 2026-10-09; scripting against 6a4b006f, 2026-10-09; navigation against 8d6769a5, 2026-10-10; `--frame-time` and screenshot regression against 8ef02b56, 2026-10-10; `Engine::Collisions` against d6a8e92a plus the per-entity callbacks change, 2026-10-16; resident terrain and render ordering against `73fbac9d` plus the resident terrain change, 2026-10-18; hardware budgets in the frame loop against 3f04199c plus the hardware profiles change, 2026-10-22; temporal volumetric fog under `--frame-time` against 94407e9d plus the concert lighting change, 2026-10-29; render texture scheduling and screenshot regions against 89e036be plus the render texture change, 2026-10-29; frame pacing and the render thread in the frame loop against f59c620d, 2026-11-30.
+> Verified against engine commit 7e869c6e, 2026-10-09; engine-owned cores and physics against 8fdd99b1, 2026-10-09; animation against 07617c5f, 2026-10-09; audio against afce7083, 2026-10-09; scripting against 6a4b006f, 2026-10-09; navigation against 8d6769a5, 2026-10-10; `--frame-time` and screenshot regression against 8ef02b56, 2026-10-10; `Engine::Collisions` against d6a8e92a plus the per-entity callbacks change, 2026-10-16; resident terrain and render ordering against `73fbac9d` plus the resident terrain change, 2026-10-18; hardware budgets in the frame loop against 3f04199c plus the hardware profiles change, 2026-10-22; temporal volumetric fog under `--frame-time` against 94407e9d plus the concert lighting change, 2026-10-29; render texture scheduling and screenshot regions against 89e036be plus the render texture change, 2026-10-29; frame pacing and the render thread in the frame loop against f59c620d, 2026-11-30; platform flags and branches against 8f619e23 plus WEB-15, 2026-12-09.
 
 ## Overview
 
@@ -68,7 +68,9 @@ The dotted edges are compile-time optional — each is gated by a feature flag t
 
 ### Application bootstrap
 
-Games implement the pure-virtual `Game` interface (`Source/Game.h`): `OnInitialize`, `OnStart`, `OnUpdate(const UpdateContext&)`, `OnEnd`, `PreRender`, `PostRender`. `ME_APPLICATION_MAIN(className)` generates `main()`, constructs the game, and calls `GetEngine().Init(&app)` then `GetEngine().Run()`. There are **two variants** of the macro: the UWP one wraps everything in `WinMain` + `SDL_WinRTRunApp` + `Windows::Foundation::Initialize`; the desktop one is a plain `main`. The Havana editor is itself a `Game` subclass (`EditorApp`) using the same entry point.
+Games implement the pure-virtual `Game` interface (`Source/Game.h`): `OnInitialize`, `OnStart`, `OnUpdate(const UpdateContext&)`, `OnEnd`, `PreRender`, `PostRender`. `ME_APPLICATION_MAIN(className)` generates `main()`, makes the game on the heap and hands it to `AppHost::Run` (`Source/Engine/AppHost.h`, WEB-13), which calls `GetEngine().Init` then `GetEngine().Run()` and destroys the game once the run is over (`Game` has a virtual destructor for that). There are **two variants** of the macro: the UWP one wraps everything in `WinMain` + `SDL_WinRTRunApp` + `Windows::Foundation::Initialize`; the desktop one is a plain `main`. The Havana editor is itself a `Game` subclass (`EditorApp`); its own `main` (`Modules/Havana/Source/main.cpp`) calls `Init` and `Run` directly.
+
+**A host-driven loop (WEB-13).** Nothing the run needs lives on `main`'s stack, so a host that calls frames from its own callback (a browser's frame callback) can let `main` return while the game runs on. `AppHost::Start` inits the engine, turns on `Engine::SetHostPacesFrames` and calls `Engine::BeginRun`; the host then calls `AppHost::Frame` once per frame (one `Engine::Tick`) until it returns false, when `Engine::EndRun` has run and the game is destroyed (`AppHost::GetExitCode` has the exit code). With the host pacing, `Tick` never sleeps: no `FramePacer::Wait` and no frame-rate limiter (`Engine::LimitFrameRate`); the pacer still plans and reports its delay. Native builds run the engine's own loop unless given `--callback-loop`, which runs them the host-driven way with a plain loop standing in for the host, `Start` having returned before the first `Frame`.
 
 ### `Engine::Init` sequence
 
@@ -104,11 +106,13 @@ Consequences: core update order is partly hardcoded (engine cores) and partly pr
 
 ### The frame loop (`Engine::Run`)
 
+`Engine::Run` is three calls (WEB-12): `BeginRun` (hot-reload watching in tools builds, `Game::OnStart`, the `--scene` or boot scene and splash, `--server` / `--connect`, heatmaps, the control channel, killcam settings, the clock reset and `QuitSignals::Install`), then `Tick` until it returns false, then `EndRun` (the net report, automation shutdown, the window mode and user state, `--record-deps`, unsaved player settings, waiting for save-game writes, `Engine::Shutdown`). `Tick` is one frame, the diagram below; it returns false where the loop used to break: the window closed and `Game::OnQuitRequested` agreed, automation finished, or the network launch ended the run (each after `StopGame`, the game's `OnEnd`). Every per-frame value is a local of `Tick` or an `Engine` member, so a host can call the three parts itself (`Source/Engine/AppHost.h`).
+
 ```mermaid
 flowchart TD
     A0["FramePacer::Wait(): start just in time for the GPU"] --> A
     A["GameWindow->ParseMessageQueue()"] --> B{"ShouldClose() and Game::OnQuitRequested()?"}
-    B -- yes --> Z["StopGame, break, Engine::Shutdown"]
+    B -- yes --> Z["StopGame, Tick returns false, EndRun"]
     B -- no --> C["EventManager::FirePendingEvents()"]
     C --> C2["PollAssetChanges + ScriptEngine::PollReload (tools builds: hot reload), additive scenes that finished loading join the world"]
     C2 --> D["Clock: clamp delta to 250 ms, apply pause / time scale"]
@@ -185,6 +189,8 @@ Flags are driven by `DEFINE_ME_*` preprocessor defines that Sharpmake sets per t
 |------|----------------------|
 | `ME_PLATFORM_WIN64` / `ME_PLATFORM_UWP` / `ME_PLATFORM_MACOS` / `ME_PLATFORM_LINUX` | Target platform |
 | `ME_PLATFORM_WINDOWS` | `WIN64 \|\| UWP` |
+| `ME_PLATFORM_WEB` | The browser build (WebAssembly through Emscripten, ME-435), from `DEFINE_ME_PLATFORM_WEB`. No configuration defines it yet, so every branch that hasn't named it stops at an `#error` |
+| `ME_PLATFORM_POSIX` | `LINUX \|\| MACOS \|\| WEB`: a POSIX C library (unistd, pthreads, `clock_gettime`, `localtime_r`). Not signals, backtraces or `/proc`: code using those names its platforms |
 | `ME_DEBUG` | From `_DEBUG` (not a `DEFINE_ME_*`) |
 | `ME_RELEASE` / `ME_RETAIL` | Build config |
 | `ME_PROFILE` | The Profile build (`DEFINE_ME_PROFILE`): Retail with profiling; `ME_RETAIL` is in use too |
@@ -193,6 +199,8 @@ Flags are driven by `DEFINE_ME_*` preprocessor defines that Sharpmake sets per t
 | `ME_GAME_TOOLS` | `TOOLS && !EDITOR && !HEADLESS` — debug tooling in game builds |
 | `ME_FMOD` | `DEFINE_ME_FMOD && !HEADLESS` |
 | `ME_DOTNET` → `ME_SCRIPTING` | .NET scripting chain |
+| `ME_THREADS` | Build capability, on unless the target lacks `HasThreads` (`DEFINE_ME_NO_THREADS`; no target today, `Docs/Build-System.md`). Off, `Jobs::IsNoThreads()` is always true (`Jobs/ThreadMode.h`), as on `ME_PLATFORM_WEB` |
+| `ME_SOCKETS` / `ME_PROCESSES` | Build capabilities, on unless the target lacks `HasSockets` / `HasProcesses` (`DEFINE_ME_NO_SOCKETS` / `DEFINE_ME_NO_PROCESSES`; the Lean flavor, `Docs/Build-System.md`). `ME_SOCKETS` compiles the UDP transport (`Net/NetTransportFactory.h`); `ME_PROCESSES` lets `Utils/PlatformUtils` start child processes |
 | `ME_RMLUI` | RmlUi game UI (`DEFINE_ME_RMLUI`, on for every platform; Ultralight and `ME_UI` were removed in UI-5) |
 | `ME_OPTICK` | **Value-checked** (`#if DEFINE_ME_OPTICK`), unlike every other flag which is presence-checked — `DEFINE_ME_OPTICK` must be defined *to a value* |
 | `ME_PROFILING` | `DEBUG \|\| RELEASE \|\| PROFILE` (not plain Retail) |
@@ -202,6 +210,8 @@ Flags are driven by `DEFINE_ME_*` preprocessor defines that Sharpmake sets per t
 | `ME_HEADLESS` | No window/rendering: the dedicated Server build (`DEFINE_ME_HEADLESS`, `CommonTarget.Mode.Server`; NullWindow, bgfx Noop). Turns off `ME_IMGUI`, `ME_GAME_TOOLS` and `ME_FMOD` (see Networking.md) |
 | `ME_ENABLE_RENDERDOC` | RenderDoc in-app API (`Moonlight/Source/Debug/RenderDocManager.h`): Windows when `DEFINE_ME_RENDERDOC`; Linux always outside Retail. Compiled in is not loaded: RenderDoc wraps every graphics call once it is in the process (a 2,500-draw Vulkan frame measured 8.8 ms hooked and 5.9 ms without), so it loads only when the run asks for it (`--renderdoc`, `--renderdoc-capture-frame N`, or `ME_RENDERDOC=1` / `ME_RENDERDOC_LIB` in the environment) or when launched from qrenderdoc; `--no-renderdoc` always keeps it out. F11 / Help > RenderDoc captures (F11 without it logs how to get it); `--renderdoc-capture-frame N` captures unattended; files go to `.tmp/Captures/RenderDoc/` |
 | `ME_EDITOR_WIN64` / `ME_EDITOR_MACOS` | Editor + platform composites |
+
+**Platform branches (WEB-15).** A platform `#if` chain names every platform it serves and ends in `#else` + `#error`, so a new platform (`ME_PLATFORM_WEB`) fails to compile where nobody decided what it does, instead of silently taking the branch written for Linux. No `!USING( ME_PLATFORM_* )` and no `#else` standing for one platform; a lone `#if USING( ME_PLATFORM_X ) ... #endif` (code that exists only there) is fine. `Tools/LintPlatformBranches.py` enforces it for the files in its `FILES` list (so far Dementia's `Path.cpp`, `Core/CrashHandler.cpp`, `Core/StackTrace.cpp`, `Jobs/*.cpp`, `Profiling/ThreadName.cpp`, `Profiling/ThreadCpuTime.h` and `Utils/PlatformUtils.cpp`; Moonlight's `Renderer.cpp`; and the engine's `Engine/Engine.cpp`, `Engine/ControlChannel.cpp`, `Engine/QuitSignals.cpp`, `Net/NetTransportFactory.cpp`, `Net/UdpTransport.cpp` and `Window/SDLWindow.cpp`, WEB-16 and WEB-18); `Tools/RunChecks.sh` and the Linux workflow's Unit tests job run it. Add a file to the list once its branches are explicit.
 
 ## Caveats & Fragility
 

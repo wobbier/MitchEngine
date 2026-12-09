@@ -5,8 +5,11 @@
 #if USING( ME_PLATFORM_WIN64 )
 #include <Windows.h>
 #include <intrin.h>
-#elif USING( ME_PLATFORM_LINUX ) || USING( ME_PLATFORM_MACOS )
+#elif USING( ME_PLATFORM_POSIX )
 #include <time.h>
+#elif USING( ME_PLATFORM_UWP )
+#else
+#error "No branch for this platform: name it (Tools/LintPlatformBranches.py)"
 #endif
 
 namespace Profiling
@@ -17,7 +20,7 @@ namespace Profiling
     // Cheap enough for a few calls a frame, not for a scope macro.
     inline int64_t ThreadCpuNanoseconds()
     {
-#if USING( ME_PLATFORM_LINUX ) || USING( ME_PLATFORM_MACOS )
+#if USING( ME_PLATFORM_POSIX )
         timespec now;
         if( clock_gettime( CLOCK_THREAD_CPUTIME_ID, &now ) != 0 )
         {
@@ -61,8 +64,11 @@ namespace Profiling
             return -1;
         }
         return static_cast<int64_t>( static_cast<double>( threadCycles ) * s_calibration.NanosecondsPerCycle );
-#else
+#elif USING( ME_PLATFORM_WINDOWS )
+        // UWP, and Win64 on ARM: no cycle counter to calibrate.
         return -1;
+#else
+#error "No branch for this platform: name it (Tools/LintPlatformBranches.py)"
 #endif
     }
 }

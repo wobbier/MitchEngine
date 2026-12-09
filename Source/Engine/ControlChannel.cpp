@@ -9,7 +9,7 @@
 #include <cstdlib>
 #include <iostream>
 #include <mutex>
-#if !USING( ME_PLATFORM_WINDOWS )
+#if USING( ME_PLATFORM_POSIX )
 #include <cerrno>
 #include <fcntl.h>
 #include <unistd.h>
@@ -25,7 +25,7 @@ bool ControlChannel::Init()
 #if USING( ME_PLATFORM_WINDOWS )
     CLog::Log( CLog::LogType::Warning, "Control: --control-stdin isn't supported on Windows yet" );
     return false;
-#else
+#elif USING( ME_PLATFORM_POSIX )
     const int flags = fcntl( STDIN_FILENO, F_GETFL, 0 );
     if( flags < 0 || fcntl( STDIN_FILENO, F_SETFL, flags | O_NONBLOCK ) < 0 )
     {
@@ -38,6 +38,8 @@ bool ControlChannel::Init()
     std::setvbuf( stdout, nullptr, _IOLBF, 0 );
     CLog::Log( CLog::LogType::Info, "Control: reading console lines from stdin (--control-stdin)" );
     return true;
+#else
+#error "ControlChannel::Init: no non-blocking stdin for this platform"
 #endif
 }
 
@@ -104,7 +106,7 @@ bool ControlChannel::Poll()
     {
         return m_closed;
     }
-#if !USING( ME_PLATFORM_WINDOWS )
+#if USING( ME_PLATFORM_POSIX )
     char buffer[4096];
     for( ;; )
     {
