@@ -1,4 +1,5 @@
 #include <doctest/doctest.h>
+#include "Jobs/ThreadMode.h"
 
 #include "Jobs/BackgroundLane.h"
 #include "Profiling/FrameStats.h"
@@ -49,6 +50,11 @@ namespace
 
 TEST_CASE( "BackgroundLane: Submit runs on a named lane thread and returns the result or exception (ME-319)" )
 {
+    if( Jobs::IsNoThreads() )
+    {
+        MESSAGE( "--no-threads: this case tests the lane's threads (Tests/Source/NoThreadsModeTests.cpp covers the mode)" );
+        return;
+    }
     Jobs::BackgroundLane& lane = Jobs::BackgroundLane::Get();
     REQUIRE( lane.IsRunning() );
     CHECK( lane.GetThreadCount() >= 2 );
@@ -75,6 +81,11 @@ TEST_CASE( "BackgroundLane: Submit runs on a named lane thread and returns the r
 
 TEST_CASE( "BackgroundLane: Low tasks never take the last thread, so Normal work always runs (ME-319)" )
 {
+    if( Jobs::IsNoThreads() )
+    {
+        MESSAGE( "--no-threads: this case tests the lane's threads (Tests/Source/NoThreadsModeTests.cpp covers the mode)" );
+        return;
+    }
     Jobs::BackgroundLane lane;
     lane.Init( 2 );
     std::atomic<bool> release{ false };
@@ -108,6 +119,11 @@ TEST_CASE( "BackgroundLane: Low tasks never take the last thread, so Normal work
 
 TEST_CASE( "BackgroundLane: ParallelFor covers every index once, even from a lane task with every thread busy (ME-319)" )
 {
+    if( Jobs::IsNoThreads() )
+    {
+        MESSAGE( "--no-threads: this case tests the lane's threads (Tests/Source/NoThreadsModeTests.cpp covers the mode)" );
+        return;
+    }
     Jobs::BackgroundLane lane;
     lane.Init( 2 );
 
@@ -151,6 +167,11 @@ TEST_CASE( "BackgroundLane: ParallelFor covers every index once, even from a lan
 
 TEST_CASE( "BackgroundLane: a Low task's ParallelFor gets helpers, and they step aside for Normal work (ME-319)" )
 {
+    if( Jobs::IsNoThreads() )
+    {
+        MESSAGE( "--no-threads: this case tests the lane's threads (Tests/Source/NoThreadsModeTests.cpp covers the mode)" );
+        return;
+    }
     // Two threads: one Low slot, which the loop's own task holds. Its helper takes no Low slot (a
     // navmesh bake on a 2-thread lane still builds on both), yet a Normal task queued mid-loop runs
     // while the loop is still going: the helper steps aside after its current index.
@@ -186,6 +207,11 @@ TEST_CASE( "BackgroundLane: a Low task's ParallelFor gets helpers, and they step
 
 TEST_CASE( "BackgroundLane: a ParallelFor from outside the lane never holds every thread from Normal work (ME-319)" )
 {
+    if( Jobs::IsNoThreads() )
+    {
+        MESSAGE( "--no-threads: this case tests the lane's threads (Tests/Source/NoThreadsModeTests.cpp covers the mode)" );
+        return;
+    }
     // A replay write (Normal, on a SerialQueue) must not wait for someone's fan-out to finish.
     Jobs::BackgroundLane lane;
     lane.Init( 2 );
@@ -222,6 +248,11 @@ TEST_CASE( "BackgroundLane: a ParallelFor from outside the lane never holds ever
 #if defined( __linux__ )
 TEST_CASE( "BackgroundLane: threads are named Background N and run below the main thread's priority (ME-319)" )
 {
+    if( Jobs::IsNoThreads() )
+    {
+        MESSAGE( "--no-threads: this case tests the lane's threads (Tests/Source/NoThreadsModeTests.cpp covers the mode)" );
+        return;
+    }
     Jobs::BackgroundLane& lane = Jobs::BackgroundLane::Get();
     const int mainNice = getpriority( PRIO_PROCESS, static_cast<id_t>( syscall( SYS_gettid ) ) );
     std::future<std::pair<std::string, int>> probe = lane.Submit( "Test Thread Probe", []() {
@@ -239,6 +270,11 @@ TEST_CASE( "BackgroundLane: threads are named Background N and run below the mai
 
 TEST_CASE( "BackgroundLane: Shutdown runs what is queued; afterwards tasks run inline (ME-319)" )
 {
+    if( Jobs::IsNoThreads() )
+    {
+        MESSAGE( "--no-threads: this case tests the lane's threads (Tests/Source/NoThreadsModeTests.cpp covers the mode)" );
+        return;
+    }
     Jobs::BackgroundLane lane;
     lane.Init( 1 );
     std::atomic<bool> release{ false };
@@ -268,6 +304,11 @@ TEST_CASE( "BackgroundLane: Shutdown runs what is queued; afterwards tasks run i
 
 TEST_CASE( "BackgroundLane: utilization counts task time per thread, a running task up to now (ME-319)" )
 {
+    if( Jobs::IsNoThreads() )
+    {
+        MESSAGE( "--no-threads: this case tests the lane's threads (Tests/Source/NoThreadsModeTests.cpp covers the mode)" );
+        return;
+    }
     Jobs::BackgroundLane lane;
     lane.Init( 2 );
     Jobs::Utilization before;
@@ -322,6 +363,11 @@ TEST_CASE( "BackgroundLane: utilization counts task time per thread, a running t
 
 TEST_CASE( "SerialQueue: tasks run one at a time in submission order (ME-319)" )
 {
+    if( Jobs::IsNoThreads() )
+    {
+        MESSAGE( "--no-threads: this case tests the lane's threads (Tests/Source/NoThreadsModeTests.cpp covers the mode)" );
+        return;
+    }
     Jobs::SerialQueue queue( "Test Serial" );
     std::vector<int> order;
     std::atomic<int> concurrent{ 0 };
@@ -351,6 +397,11 @@ TEST_CASE( "SerialQueue: tasks run one at a time in submission order (ME-319)" )
 
 TEST_CASE( "SerialQueue: Flush from a lane task with every lane thread busy runs the tasks itself (ME-319)" )
 {
+    if( Jobs::IsNoThreads() )
+    {
+        MESSAGE( "--no-threads: this case tests the lane's threads (Tests/Source/NoThreadsModeTests.cpp covers the mode)" );
+        return;
+    }
     Jobs::BackgroundLane& lane = Jobs::BackgroundLane::Get();
     std::atomic<bool> release{ false };
     std::atomic<int> blocked{ 0 };
@@ -382,6 +433,11 @@ TEST_CASE( "SerialQueue: Flush from a lane task with every lane thread busy runs
 
 TEST_CASE( "SerialQueue: Clear drops the tasks that haven't started (ME-319)" )
 {
+    if( Jobs::IsNoThreads() )
+    {
+        MESSAGE( "--no-threads: this case tests the lane's threads (Tests/Source/NoThreadsModeTests.cpp covers the mode)" );
+        return;
+    }
     Jobs::SerialQueue queue( "Test Clear" );
     std::atomic<bool> release{ false };
     std::atomic<bool> started{ false };
@@ -402,6 +458,11 @@ TEST_CASE( "SerialQueue: Clear drops the tasks that haven't started (ME-319)" )
 
 TEST_CASE( "FrameStats: EndFrame reports the background lane next to the job workers (ME-319)" )
 {
+    if( Jobs::IsNoThreads() )
+    {
+        MESSAGE( "--no-threads: this case tests the lane's threads (Tests/Source/NoThreadsModeTests.cpp covers the mode)" );
+        return;
+    }
     Jobs::BackgroundLane& lane = Jobs::BackgroundLane::Get();
     FrameStats& stats = FrameStats::Get();
     stats.EndFrame( 16.0 );

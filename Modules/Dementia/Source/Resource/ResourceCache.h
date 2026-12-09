@@ -27,7 +27,9 @@ typedef const std::map<std::string, std::shared_ptr<Resource>> ResourceStack;
 // from disk. In tools builds, OnFilesChanged re-exports and hot reloads changed assets.
 //
 // GetAsync loads types that support it (textures) on loader threads; the main thread finishes
-// them (GPU upload) in PumpAsyncLoads, which the engine calls every frame before rendering.
+// them (GPU upload) in PumpAsyncLoads, which the engine calls every frame before rendering. In the
+// no-threads mode (Jobs::IsNoThreads) there are no loader threads: PumpAsyncLoads runs the queued
+// loads' background parts itself, within its time budget.
 class ResourceCache
 {
     ResourceCache();
@@ -47,7 +49,9 @@ public:
     SharedPtr<T> GetAsync( const Path& InFilePath, Args&& ... args );
 
     // Main thread: finishes the async loads whose background part is done, for up to InBudgetMs
-    // and up to the upload budget (always at least one). Returns how many finished.
+    // and up to the upload budget (always at least one). Returns how many finished. In the
+    // no-threads mode it first runs queued background parts on the caller for up to InBudgetMs
+    // (always at least one), then finishes them.
     int PumpAsyncLoads( double InBudgetMs = 2.0 );
     // How many bytes of GPU uploads (Resource::GetPendingUploadBytes) one PumpAsyncLoads may
     // finish: a budgeted load that would go over waits for the next pump (the first one always
@@ -110,7 +114,8 @@ public:
     // Background re-exports queued or running.
     std::size_t GetPendingReimportCount() const;
     // Threads the async-load pool (Resource Loader N) and, in tools builds, the reimport pool
-    // (Reimport N) each start on first use: hardware threads / 4, clamped to 1..4.
+    // (Reimport N) each start on first use: hardware threads / 4, clamped to 1..4. 0 in the
+    // no-threads mode: loads and reimports then run on the main thread.
     static uint32_t GetPoolThreadCount();
 
     SharedPtr<MetaBase> LoadMetadata( const Path& filePath );
@@ -125,6 +130,12 @@ private:
     static bool RunBackgroundLoad( Resource& InResource );
     void QueueAsyncLoad( const SharedPtr<Resource>& InResource );
     void FinishAsyncLoad( const SharedPtr<Resource>& InResource, bool InBackgroundSucceeded );
+    // Runs the background part of the oldest queued load on the calling thread and moves it to the
+    // finished ones. False when nothing is queued.
+    bool HelpWithQueuedLoad();
+    // Runs the oldest queued reimport's export on the calling thread (no-threads mode). False when
+    // nothing is queued.
+    bool HelpWithQueuedReimport();
     // Cancels the queued loads and joins the loader threads.
     void StopAsyncLoads();
     void StopReimports();

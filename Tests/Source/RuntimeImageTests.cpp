@@ -1,4 +1,5 @@
 #include <doctest/doctest.h>
+#include "Jobs/ThreadMode.h"
 
 #include "Graphics/RuntimeImage.h"
 #include "Graphics/Texture.h"
@@ -3357,6 +3358,11 @@ TEST_CASE( "Runtime images: a loading texture shows the renderer's grey and neve
 
 TEST_CASE( "Runtime images: request and finish times on the main thread" )
 {
+    if( Jobs::IsNoThreads() )
+    {
+        MESSAGE( "--no-threads: this case tests the main thread's cost with decodes on loader threads (Tests/Source/NoThreadsModeTests.cpp covers the mode)" );
+        return;
+    }
     ResourceCache& cache = ResourceCache::GetInstance();
     NoopGpu gpu;
     REQUIRE( gpu.Started );

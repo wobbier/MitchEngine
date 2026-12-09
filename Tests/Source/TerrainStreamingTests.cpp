@@ -1,4 +1,5 @@
 #include <doctest/doctest.h>
+#include "Jobs/ThreadMode.h"
 #include "Terrain/TerrainStreamCache.h"
 #include "Terrain/TerrainStreamScheduler.h"
 #include "Terrain/TerrainLod.h"
@@ -194,6 +195,11 @@ TEST_CASE( "Terrain streaming: retiring snapshots pin reservations and eviction 
 
 TEST_CASE( "Terrain streaming: cancelled completions cannot republish a teleported region" )
 {
+    if( Jobs::IsNoThreads() )
+    {
+        MESSAGE( "--no-threads: this case tests a loader held mid-read on another thread (Tests/Source/NoThreadsModeTests.cpp covers the mode)" );
+        return;
+    }
     StreamFixture f; auto started = std::make_shared<std::promise<void>>(); auto release = std::make_shared<std::promise<void>>(); auto gate = release->get_future().share();
     auto first = std::make_shared<std::atomic<bool>>( true );
     TerrainData::TerrainStreamCache cache( f.Archive, [started, gate, first]( const auto& archive, auto coord, auto& tile, auto& error ) {
@@ -225,6 +231,11 @@ TEST_CASE( "Terrain streaming: unavailable detail constrains neighboring LODs wi
 
 TEST_CASE( "Terrain streaming: a lifecycle cancellation requeues still-wanted detail without publishing the old completion" )
 {
+    if( Jobs::IsNoThreads() )
+    {
+        MESSAGE( "--no-threads: this case tests a loader held mid-read on another thread (Tests/Source/NoThreadsModeTests.cpp covers the mode)" );
+        return;
+    }
     StreamFixture f; auto started = std::make_shared<std::promise<void>>(); auto release = std::make_shared<std::promise<void>>(); auto gate = release->get_future().share();
     auto calls = std::make_shared<std::atomic<int>>( 0 );
     TerrainData::TerrainStreamCache cache( f.Archive, [started, gate, calls]( const auto& archive, auto coord, auto& tile, auto& error ) {
@@ -594,6 +605,11 @@ TEST_CASE( "Terrain prefetch: corrupt optional pages never gate physics or retry
 
 TEST_CASE( "Terrain prefetch: cancelled look-ahead cannot publish after a teleport and pins retain their charge" )
 {
+    if( Jobs::IsNoThreads() )
+    {
+        MESSAGE( "--no-threads: this case tests a loader held mid-read on another thread (Tests/Source/NoThreadsModeTests.cpp covers the mode)" );
+        return;
+    }
     StreamFixture fixture; PageFixture( fixture.File, fixture.Field, fixture.Archive );
     std::promise<void> entered, release; auto enteredFuture = entered.get_future(); auto gate = release.get_future().share();
     TerrainData::TerrainStreamCache cache( fixture.Archive, [&]( const auto& archive, auto coord, auto& out, auto& error ) {

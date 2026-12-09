@@ -1,4 +1,5 @@
 #include <doctest/doctest.h>
+#include "Jobs/ThreadMode.h"
 #include "Components/Navigation/NavMeshAgent.h"
 #include "Components/Navigation/NavMeshModifiers.h"
 #include "Components/Navigation/NavMeshSurface.h"
@@ -494,6 +495,11 @@ TEST_CASE( "Navigation: deleting a surface joins its running bake or carve" )
 
 TEST_CASE( "Navigation: cancelling a bake still queued on the background lane doesn't wait for the lane (ME-319)" )
 {
+    if( Jobs::IsNoThreads() )
+    {
+        MESSAGE( "--no-threads: this case tests the background lane's queue (Tests/Source/NoThreadsModeTests.cpp covers the mode)" );
+        return;
+    }
     // Other Low work (another surface's bake, a texture pack, a terrain cook) holds every Low slot,
     // so this bake is queued. Re-baking or deleting the surface must not stall the main thread
     // until that unrelated work ends: the queued task sees Cancel when it starts and returns.

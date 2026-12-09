@@ -1,4 +1,5 @@
 #include <doctest/doctest.h>
+#include "Jobs/ThreadMode.h"
 
 #include "Jobs/JobSystem.h"
 #include "Profiling/FrameStats.h"
@@ -43,6 +44,11 @@ namespace
 
 TEST_CASE( "Jobs: ParallelFor covers every index exactly once" )
 {
+    if( Jobs::IsNoThreads() )
+    {
+        MESSAGE( "--no-threads: this case tests the job workers (Tests/Source/NoThreadsModeTests.cpp covers the mode)" );
+        return;
+    }
     Jobs::JobSystem& jobs = Jobs::JobSystem::Get();
     REQUIRE( jobs.GetThreadCount() >= 2 );
 
@@ -121,6 +127,11 @@ TEST_CASE( "Jobs: repeated small ParallelFors (frame-like load)" )
 
 TEST_CASE( "Jobs: utilization counts every batch and the workers' busy time (ME-320)" )
 {
+    if( Jobs::IsNoThreads() )
+    {
+        MESSAGE( "--no-threads: this case tests the job workers (Tests/Source/NoThreadsModeTests.cpp covers the mode)" );
+        return;
+    }
     Jobs::JobSystem& jobs = Jobs::JobSystem::Get();
     Jobs::Utilization utilization;
     jobs.TakeUtilization( utilization );   // start from zero
@@ -166,6 +177,11 @@ TEST_CASE( "Jobs: utilization counts every batch and the workers' busy time (ME-
 
 TEST_CASE( "Jobs: utilization counts nested jobs once each, and the main thread's wait (ME-320)" )
 {
+    if( Jobs::IsNoThreads() )
+    {
+        MESSAGE( "--no-threads: this case tests the job workers (Tests/Source/NoThreadsModeTests.cpp covers the mode)" );
+        return;
+    }
     Jobs::JobSystem& jobs = Jobs::JobSystem::Get();
     Jobs::Utilization utilization;
     jobs.TakeUtilization( utilization );
@@ -250,6 +266,11 @@ namespace
 
 TEST_CASE( "Jobs: utilization never counts the same work twice (ME-320)" )
 {
+    if( Jobs::IsNoThreads() )
+    {
+        MESSAGE( "--no-threads: this case tests the job workers (Tests/Source/NoThreadsModeTests.cpp covers the mode)" );
+        return;
+    }
     Jobs::Utilization utilization;
 
     SUBCASE( "a job nested in another on the same thread is inside the outer one's time" )
@@ -332,6 +353,11 @@ TEST_CASE( "Jobs: utilization never counts the same work twice (ME-320)" )
 
 TEST_CASE( "FrameStats: EndFrame reports the job workers (ME-320)" )
 {
+    if( Jobs::IsNoThreads() )
+    {
+        MESSAGE( "--no-threads: this case tests the job workers (Tests/Source/NoThreadsModeTests.cpp covers the mode)" );
+        return;
+    }
     Jobs::JobSystem& jobs = Jobs::JobSystem::Get();
     FrameStats& stats = FrameStats::Get();
     stats.EndFrame( 16.0 );   // close whatever ran before

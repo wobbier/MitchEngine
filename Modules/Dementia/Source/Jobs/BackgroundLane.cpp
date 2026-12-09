@@ -1,6 +1,7 @@
 #include "BackgroundLane.h"
 #include "CLog.h"
 #include "Dementia.h"
+#include "Jobs/ThreadMode.h"
 #include "optick.h"
 #include "Profiling/ThreadName.h"
 #include <algorithm>
@@ -11,10 +12,12 @@
 #elif USING( ME_PLATFORM_MACOS )
 #include <pthread.h>
 #include <pthread/qos.h>
-#else
+#elif USING( ME_PLATFORM_LINUX )
 #include <sys/resource.h>
 #include <sys/syscall.h>
 #include <unistd.h>
+#else
+#error "No branch for this platform: name it (Tools/LintPlatformBranches.py)"
 #endif
 
 namespace Jobs
@@ -37,12 +40,14 @@ namespace Jobs
             SetThreadPriority( GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL );
 #elif USING( ME_PLATFORM_MACOS )
             pthread_set_qos_class_self_np( QOS_CLASS_UTILITY, 0 );
-#else
+#elif USING( ME_PLATFORM_LINUX )
             // Linux: a thread's nice value is its own (setpriority on the thread id). Raising it
             // needs no privileges.
             const id_t thread = static_cast<id_t>( syscall( SYS_gettid ) );
             const int current = getpriority( PRIO_PROCESS, thread );
             setpriority( PRIO_PROCESS, thread, std::min( current + 5, 19 ) );
+#else
+#error "No branch for this platform: name it (Tools/LintPlatformBranches.py)"
 #endif
         }
     }
@@ -83,7 +88,7 @@ namespace Jobs
 
     void BackgroundLane::EnsureStarted()
     {
-        if( !m_running.load( std::memory_order_acquire ) )
+        if( !m_running.load( std::memory_order_acquire ) && !IsNoThreads() )
         {
             {
                 std::lock_guard<std::mutex> lock( m_startMutex );
@@ -102,6 +107,13 @@ namespace Jobs
         std::lock_guard<std::mutex> lock( m_startMutex );
         if( m_running.load( std::memory_order_acquire ) )
         {
+            return;
+        }
+        if( IsNoThreads() )
+        {
+            // ME-448: no lane threads. Push runs each task on the caller when it is submitted (its
+            // future is ready on return), ParallelFor runs every index on the caller, and a
+            // SerialQueue runs its tasks in order as they arrive.
             return;
         }
         m_shutDown = false;

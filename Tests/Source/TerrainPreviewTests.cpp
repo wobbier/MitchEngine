@@ -1,4 +1,5 @@
 #include <doctest/doctest.h>
+#include "Jobs/ThreadMode.h"
 #include "Terrain/TerrainPreview.h"
 #include "Terrain/TerrainEditing.h"
 #include "Terrain/TerrainSurface.h"
@@ -37,6 +38,11 @@ namespace
 
 TEST_CASE( "Terrain preview: edits coalesce into one worker and only the latest immutable revision publishes" )
 {
+    if( Jobs::IsNoThreads() )
+    {
+        MESSAGE( "--no-threads: this case tests a worker held mid-build on another thread (Tests/Source/NoThreadsModeTests.cpp covers the mode)" );
+        return;
+    }
     auto field = PreviewField(); auto preview = InitialPreview( field ); const auto original = preview; std::string error;
     std::promise<void> entered, release; auto gate = release.get_future().share(); const auto owner = std::this_thread::get_id();
     std::atomic_uint calls = 0; std::atomic_bool otherThread = false; float captured = 0;
@@ -60,6 +66,11 @@ TEST_CASE( "Terrain preview: edits coalesce into one worker and only the latest 
 
 TEST_CASE( "Terrain preview: obsolete failures cannot replace newer data or its error state" )
 {
+    if( Jobs::IsNoThreads() )
+    {
+        MESSAGE( "--no-threads: this case tests a worker held mid-build on another thread (Tests/Source/NoThreadsModeTests.cpp covers the mode)" );
+        return;
+    }
     auto field = PreviewField(); auto preview = InitialPreview( field ); std::string error;
     std::promise<void> entered, release; auto gate = release.get_future().share(); std::atomic_uint calls = 0;
     TerrainData::TerrainPreview worker( [&]( const auto& source, auto guid, const auto& previous, auto& out, auto& failure, auto* cancel ) {
@@ -76,6 +87,11 @@ TEST_CASE( "Terrain preview: obsolete failures cannot replace newer data or its 
 
 TEST_CASE( "Terrain preview: source reload invalidates in-flight work even when GUID and revision counters repeat" )
 {
+    if( Jobs::IsNoThreads() )
+    {
+        MESSAGE( "--no-threads: this case tests a worker held mid-build on another thread (Tests/Source/NoThreadsModeTests.cpp covers the mode)" );
+        return;
+    }
     auto field = PreviewField(); auto preview = InitialPreview( field ); std::string error;
     std::promise<void> entered, release; auto gate = release.get_future().share();
     TerrainData::TerrainPreview worker( [&]( const auto& source, auto guid, const auto& previous, auto& out, auto& failure, auto* ) {
@@ -123,6 +139,11 @@ TEST_CASE( "Terrain preview: paint and saved dirty-rectangle cleanup preserve sh
 
 TEST_CASE( "Terrain preview: destruction cancels and joins its worker and cancelled builds preserve output" )
 {
+    if( Jobs::IsNoThreads() )
+    {
+        MESSAGE( "--no-threads: this case tests a worker held mid-build on another thread (Tests/Source/NoThreadsModeTests.cpp covers the mode)" );
+        return;
+    }
     auto field = PreviewField(); auto preview = InitialPreview( field ); const auto original = preview; std::string error;
     std::atomic_bool cancel = true; CHECK_FALSE( TerrainData::UpdateResidentTerrain( field, 123, original, preview, error, &cancel ) ); CHECK( preview == original );
     std::promise<void> entered; std::atomic_bool exited = false;

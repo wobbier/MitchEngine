@@ -38,7 +38,8 @@ namespace Jobs
     class BackgroundLane
     {
     public:
-        // Process-wide instance, started on first use (and not again after Shutdown).
+        // Process-wide instance, started on first use (and not again after Shutdown). Never started
+        // in the no-threads mode (Jobs::IsNoThreads): tasks then run inline on the caller.
         static BackgroundLane& Get();
         // Process-wide instance without starting it.
         static BackgroundLane& GetUnstarted();
@@ -50,7 +51,7 @@ namespace Jobs
         BackgroundLane( const BackgroundLane& ) = delete;
         BackgroundLane& operator=( const BackgroundLane& ) = delete;
 
-        // InThreadCount 0 = DefaultThreadCount().
+        // InThreadCount 0 = DefaultThreadCount(). Starts nothing in the no-threads mode.
         void Init( uint32_t InThreadCount = 0 );
         // Runs everything already queued (save and replay writes must land), then joins. Tasks
         // submitted afterwards run inline on the caller.

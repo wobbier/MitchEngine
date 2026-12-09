@@ -1,5 +1,6 @@
 #include "PCH.h"
 #include <doctest/doctest.h>
+#include "Jobs/ThreadMode.h"
 #include "Components/Networking/NetHitbox.h"
 #include "Components/Physics/CharacterController.h"
 #include "JSON.h"
@@ -820,6 +821,11 @@ TEST_CASE( "Replay: a ring-only recorder names every entity only at keyframes, l
 
 TEST_CASE( "Replay: a disk that can't keep up stops the file past MaxBacklogSeconds instead of holding chunks without end (ME-316)" )
 {
+    if( Jobs::IsNoThreads() )
+    {
+        MESSAGE( "--no-threads: this case tests a write backlog behind the lane's threads (Tests/Source/NoThreadsModeTests.cpp covers the mode)" );
+        return;
+    }
     const std::filesystem::path path = TempFile( "Backlog.mreplay" );
     std::filesystem::remove( path );
     NetReplaySettings settings;

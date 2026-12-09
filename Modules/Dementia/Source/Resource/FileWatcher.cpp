@@ -1,4 +1,6 @@
 #include "FileWatcher.h"
+#include "CLog.h"
+#include "Jobs/ThreadMode.h"
 #include "optick.h"
 #include "Profiling/ThreadName.h"
 #include <algorithm>
@@ -27,6 +29,12 @@ void FileWatcher::Start( const std::vector<std::string>& InRoots, std::chrono::m
     m_known.clear();
     Scan( true );
 
+    if( Jobs::IsNoThreads() )
+    {
+        // No watcher thread in the no-threads mode: no hot reload (ScanNow still works).
+        CLog::Log( CLog::LogType::Info, "FileWatcher: not watching (no-threads mode)" );
+        return;
+    }
     m_running.store( true );
     m_thread = std::thread( [this]() { ThreadMain(); } );
 }

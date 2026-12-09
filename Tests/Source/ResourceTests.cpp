@@ -1,4 +1,5 @@
 #include <doctest/doctest.h>
+#include "Jobs/ThreadMode.h"
 #include "Path.h"
 #include "Resource/Resource.h"
 #include "Resource/ResourceCache.h"
@@ -105,6 +106,11 @@ using namespace ResourceTest;
 
 TEST_CASE( "Resources: async loads run on a loader thread and finish on the main thread" )
 {
+    if( Jobs::IsNoThreads() )
+    {
+        MESSAGE( "--no-threads: this case tests the loader and reimport threads (Tests/Source/NoThreadsModeTests.cpp covers the mode)" );
+        return;
+    }
     ResourceCache& cache = ResourceCache::GetInstance();
     s_delayMs = 20;
     const Path path = WriteAsset( "AsyncBasic", "hello" );
@@ -295,6 +301,11 @@ ME_REGISTER_METADATA( "slowcook", ReimportTest::SlowCookMeta );
 
 TEST_CASE( "Resources: slow cooks recompile in the background on hot reload, then reload on the main thread" )
 {
+    if( Jobs::IsNoThreads() )
+    {
+        MESSAGE( "--no-threads: this case tests the loader and reimport threads (Tests/Source/NoThreadsModeTests.cpp covers the mode)" );
+        return;
+    }
     using namespace ReimportTest;
     ResourceCache& cache = ResourceCache::GetInstance();
     std::filesystem::create_directories( ".tmp/Tests/Resources" );
@@ -422,6 +433,11 @@ ME_REGISTER_METADATA( "firstcook", FirstCookTest::CookMeta );
 #if USING( ME_TOOLS )
 TEST_CASE( "Resources: a background load cooks a new asset on its loader thread" )
 {
+    if( Jobs::IsNoThreads() )
+    {
+        MESSAGE( "--no-threads: this case tests the loader and reimport threads (Tests/Source/NoThreadsModeTests.cpp covers the mode)" );
+        return;
+    }
     using namespace FirstCookTest;
     ResourceCache& cache = ResourceCache::GetInstance();
     std::filesystem::create_directories( ".tmp/Tests/Resources" );
@@ -466,6 +482,11 @@ TEST_CASE( "Resources: an unreadable .meta falls back to defaults and is kept as
 
 TEST_CASE( "Resources: metadata notifications during a first cook never block the main thread" )
 {
+    if( Jobs::IsNoThreads() )
+    {
+        MESSAGE( "--no-threads: this case tests the loader and reimport threads (Tests/Source/NoThreadsModeTests.cpp covers the mode)" );
+        return;
+    }
     using namespace FirstCookTest;
     ResourceCache& cache = ResourceCache::GetInstance();
     const std::string source = ".tmp/Tests/Resources/Deferred.firstcook";

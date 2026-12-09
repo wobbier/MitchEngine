@@ -1,5 +1,7 @@
 #include "JobSystem.h"
+#include "CLog.h"
 #include "Dementia.h"
+#include "Jobs/ThreadMode.h"
 #include "optick.h"
 #include "Profiling/ThreadName.h"
 #include <algorithm>
@@ -14,6 +16,10 @@
 #include <intrin.h>
 #elif USING( ME_PLATFORM_MACOS )
 #include <sys/sysctl.h>
+#elif USING( ME_PLATFORM_LINUX )
+// /sys topology files, read with <fstream>.
+#else
+#error "No branch for this platform: name it (Tools/LintPlatformBranches.py)"
 #endif
 #if defined( __x86_64__ ) || defined( __i386__ )
 #include <immintrin.h>
@@ -35,8 +41,8 @@ namespace Jobs
             return std::chrono::duration_cast<std::chrono::nanoseconds>( std::chrono::steady_clock::now().time_since_epoch() ).count();
         }
 
-        // Set before first use (--job-workers); 0 = physical cores - 1.
-        std::atomic<uint32_t> s_defaultWorkerCount{ 0 };
+        // Set before first use (--job-workers); kDefaultWorkers = physical cores - 1.
+        std::atomic<uint32_t> s_defaultWorkerCount{ JobSystem::kDefaultWorkers };
 
         // How long a worker with nothing to do, and a thread waiting on a counter, keep looking
         // before they give the core up: long enough to catch the next loop of a busy stretch of the
@@ -49,15 +55,15 @@ namespace Jobs
         // Tells the core this is a spin loop: saves power and gives the core's other thread room.
         inline void CpuRelax()
         {
-#if USING( ME_PLATFORM_WINDOWS ) && ( defined( _M_X64 ) || defined( _M_IX86 ) )
-            _mm_pause();
-#elif defined( __x86_64__ ) || defined( __i386__ )
+#if defined( _M_X64 ) || defined( _M_IX86 ) || defined( __x86_64__ ) || defined( __i386__ )
             _mm_pause();
 #elif defined( __aarch64__ ) || defined( _M_ARM64 )
 #if USING( ME_PLATFORM_WINDOWS )
             __yield();
-#else
+#elif USING( ME_PLATFORM_LINUX ) || USING( ME_PLATFORM_MACOS )
             __asm__ __volatile__( "yield" );
+#else
+#error "No branch for this platform: name it (Tools/LintPlatformBranches.py)"
 #endif
 #else
             std::this_thread::yield();
@@ -120,7 +126,7 @@ namespace Jobs
         }
         return std::min( hardware, static_cast<uint32_t>( cores ) );
 #else
-        return hardware;
+#error "No branch for this platform: name it (Tools/LintPlatformBranches.py)"
 #endif
     }
 
@@ -193,7 +199,7 @@ namespace Jobs
     {
         if( !m_started.load( std::memory_order_acquire ) )
         {
-            Init( 0 );
+            Init( kDefaultWorkers );
         }
     }
 
@@ -206,15 +212,20 @@ namespace Jobs
             return;
         }
 
-        if( workerCount == 0 )
+        if( workerCount == kDefaultWorkers )
         {
             workerCount = s_defaultWorkerCount.load( std::memory_order_relaxed );
         }
-        if( workerCount == 0 )
+        if( workerCount == kDefaultWorkers )
         {
-            // A worker per core but the calling thread's (at least one).
+            // A worker per core but the calling thread's: none on a single core.
             const uint32_t cores = GetPhysicalCoreCount();
-            workerCount = cores > 1 ? cores - 1 : 1;
+            workerCount = cores > 0 ? cores - 1 : 0;
+        }
+        if( IsNoThreads() )
+        {
+            // ME-447: no workers. Push runs every job inline and ParallelFor runs on the caller.
+            workerCount = 0;
         }
 
         m_queueCount = workerCount + 1;
@@ -456,6 +467,20 @@ namespace Jobs
             return;
         }
         const uint32_t threadIndex = s_threadIndex < m_queueCount ? s_threadIndex : 0;
+        if( m_workers.empty() && IsNoThreads() )
+        {
+            // No other thread can finish it in the no-threads mode: run whatever is queued here
+            // and never sleep. (With zero workers otherwise, another thread may still be running
+            // a job of this counter inline, so the loop below waits for it.)
+            while( !counter.IsDone() && m_queueCount > 0 && TryRunOne( threadIndex ) )
+            {
+            }
+            if( !counter.IsDone() )
+            {
+                CLog::Log( CLog::LogType::Error, "JobSystem::Wait: a counter with no workers to finish it (" + std::to_string( counter.Pending.load() ) + " pending); not waiting" );
+            }
+            return;
+        }
         // Idle stretches (nothing left to run, the rest is on other threads) are timed: the main
         // thread's top-level waits report them as "waiting on jobs", and a wait inside a job takes
         // them out of that job's busy time. Jobs run while helping are neither.

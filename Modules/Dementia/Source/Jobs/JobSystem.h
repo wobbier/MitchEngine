@@ -73,13 +73,19 @@ namespace Jobs
     public:
         ME_SYSTEM_ID( JobSystem );
 
+        // Init's worker count meaning "the default": physical cores - 1, or none in the no-threads
+        // mode.
+        static constexpr uint32_t kDefaultWorkers = 0xFFFFFFFFu;
+
         // Process-wide instance, started on first use with (physical cores - 1) workers: the calling
         // thread is the last core's. The second hardware thread of each core is left to the threads
         // that aren't the frame's (the render thread, audio, the driver, loaders), and to the main
-        // thread's own core, which a spinning sibling would slow.
+        // thread's own core, which a spinning sibling would slow. A single core gets no workers, and
+        // the no-threads mode (Jobs::IsNoThreads, --no-threads) never has any: every job then runs
+        // inline on the thread that queues it.
         static JobSystem& Get();
-        // The worker count Get() starts with instead (0: the default above). Call before first use
-        // (--job-workers).
+        // The worker count Get() starts with instead (kDefaultWorkers: the default above; 0: no
+        // workers). Call before first use (--job-workers N).
         static void SetDefaultWorkerCount( uint32_t InWorkerCount );
 
         JobSystem() = default;
@@ -87,8 +93,9 @@ namespace Jobs
         JobSystem( const JobSystem& ) = delete;
         JobSystem& operator=( const JobSystem& ) = delete;
 
-        // workerCount 0 = the default worker count (see Get).
-        void Init( uint32_t workerCount = 0 );
+        // kDefaultWorkers = the default worker count (see Get); 0 = no workers. The no-threads mode
+        // starts none whatever is asked.
+        void Init( uint32_t workerCount = kDefaultWorkers );
         void Shutdown();
 
         uint32_t GetWorkerCount() const { return static_cast<uint32_t>( m_workers.size() ); }
@@ -103,7 +110,9 @@ namespace Jobs
         template<typename Fn>
         void Run( Counter& counter, Fn&& fn, const char* InName = "Job" );
 
-        // Blocks until the counter reaches zero, executing queued jobs meanwhile.
+        // Blocks until the counter reaches zero, executing queued jobs meanwhile. In the no-threads
+        // mode it never sleeps: it runs what is queued and returns (a counter nothing can finish is
+        // logged).
         void Wait( Counter& counter );
 
         // Calls fn( begin, end ) over [0, count) split into batches of at least minBatchSize, on all

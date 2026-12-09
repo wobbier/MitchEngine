@@ -13,6 +13,7 @@
 // asset tree of a few thousand files costs ~1 ms per scan). Changes are collected and handed to the
 // main thread via ConsumeChanges(), so reactions (reloads) run where the engine expects them.
 // Build artefacts (.bin, .d, .dds, .assbin...) are ignored so exports don't retrigger themselves.
+// In the no-threads mode (Jobs::IsNoThreads) Start scans once and starts no thread: no hot reload.
 class FileWatcher
 {
 public:

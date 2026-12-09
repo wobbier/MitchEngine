@@ -10,6 +10,7 @@
 #include "AssetMetaCache.h"
 #include "AssetDatabase.h"
 #include "CookedAssets.h"
+#include "Jobs/ThreadMode.h"
 #include <optional>
 #include <chrono>
 #include <algorithm>
@@ -319,6 +320,10 @@ void ResourceCache::SetKeepAliveSeconds( float InSeconds )
 
 uint32_t ResourceCache::GetPoolThreadCount()
 {
+    if( Jobs::IsNoThreads() )
+    {
+        return 0;
+    }
     return std::clamp( std::thread::hardware_concurrency() / 4u, 1u, 4u );
 }
 
@@ -327,7 +332,8 @@ void ResourceCache::QueueAsyncLoad( const SharedPtr<Resource>& InResource )
 {
     {
         std::lock_guard<std::mutex> lock( m_async->Mutex );
-        if( m_async->Threads.empty() )
+        // No loader threads in the no-threads mode (ME-448): PumpAsyncLoads runs the queue.
+        if( m_async->Threads.empty() && !Jobs::IsNoThreads() )
         {
             // IO and decoding: a few threads, separate from the job workers so frame jobs never
             // wait behind a file read.
@@ -383,10 +389,51 @@ void ResourceCache::FinishAsyncLoad( const SharedPtr<Resource>& InResource, bool
 }
 
 
+bool ResourceCache::HelpWithQueuedLoad()
+{
+    SharedPtr<Resource> queued;
+    {
+        std::lock_guard<std::mutex> lock( m_async->Mutex );
+        if( m_async->Queued.empty() )
+        {
+            return false;
+        }
+        queued = std::move( m_async->Queued.front() );
+        m_async->Queued.pop_front();
+    }
+    // Not listed as Running (as before WaitForAsyncLoads shared this): a CompleteLoad of it from
+    // inside its own background part must not wait for itself.
+    const bool succeeded = RunBackgroundLoad( *queued );
+    {
+        std::lock_guard<std::mutex> lock( m_async->Mutex );
+        m_async->Done.emplace_back( std::move( queued ), succeeded );
+    }
+    return true;
+}
+
+
 int ResourceCache::PumpAsyncLoads( double InBudgetMs )
 {
     OPTICK_EVENT( "ResourceCache::PumpAsyncLoads" );
     const auto start = std::chrono::steady_clock::now();
+    bool helping = false;
+    {
+        std::lock_guard<std::mutex> lock( m_async->Mutex );
+        helping = m_async->Threads.empty() && !m_async->Queued.empty();
+    }
+    if( helping && Jobs::IsNoThreads() )
+    {
+        // ME-448: no loader threads, so the background parts run here, in request order, for up
+        // to the budget (always one, so a slow load can't stall the queue), and finish below.
+        OPTICK_EVENT( "ResourceCache::RunQueuedLoads" );
+        while( HelpWithQueuedLoad() )
+        {
+            if( std::chrono::duration<double, std::milli>( std::chrono::steady_clock::now() - start ).count() >= InBudgetMs )
+            {
+                break;
+            }
+        }
+    }
     int finished = 0;
     std::size_t uploadBytes = 0;
     while( true )
@@ -436,31 +483,27 @@ void ResourceCache::WaitForAsyncLoads()
     std::vector<std::pair<SharedPtr<Resource>, bool>> finished;
     while( true )
     {
-        SharedPtr<Resource> queued;
+        // The same help PumpAsyncLoads gives in the no-threads mode: queued loads run here.
+        if( HelpWithQueuedLoad() )
         {
-            std::unique_lock<std::mutex> lock( m_async->Mutex );
-            if( !m_async->Queued.empty() )
-            {
-                queued = std::move( m_async->Queued.front() );
-                m_async->Queued.pop_front();
-            }
-            else if( !m_async->Running.empty() )
-            {
-                m_async->WorkDone.wait( lock, [this] { return m_async->Running.empty() || !m_async->Queued.empty(); } );
-                continue;
-            }
-            else
-            {
-                for( auto& done : m_async->Done )
-                {
-                    finished.push_back( std::move( done ) );
-                }
-                m_async->Done.clear();
-                break;
-            }
+            continue;
         }
-        const bool succeeded = RunBackgroundLoad( *queued );
-        finished.emplace_back( std::move( queued ), succeeded );
+        std::unique_lock<std::mutex> lock( m_async->Mutex );
+        if( !m_async->Queued.empty() )
+        {
+            continue;
+        }
+        if( !m_async->Running.empty() )
+        {
+            m_async->WorkDone.wait( lock, [this] { return m_async->Running.empty() || !m_async->Queued.empty(); } );
+            continue;
+        }
+        for( auto& done : m_async->Done )
+        {
+            finished.push_back( std::move( done ) );
+        }
+        m_async->Done.clear();
+        break;
     }
     {
         std::lock_guard<std::mutex> lock( m_async->Mutex );
@@ -694,7 +737,8 @@ void ResourceCache::QueueReimport( const std::string& InPath, const SharedPtr<Re
         {
             return;   // already queued
         }
-        if( m_reimports->Threads.empty() )
+        // No reimport threads in the no-threads mode: PumpReimports runs the queue.
+        if( m_reimports->Threads.empty() && !Jobs::IsNoThreads() )
         {
             const int count = static_cast<int>( GetPoolThreadCount() );
             for( int i = 0; i < count; ++i )
@@ -720,8 +764,46 @@ void ResourceCache::FinishReimport( const std::string& InPath, const SharedPtr<R
 }
 
 
+bool ResourceCache::HelpWithQueuedReimport()
+{
+    Reimports::Job job;
+    {
+        std::lock_guard<std::mutex> lock( m_reimports->Mutex );
+        if( m_reimports->Queued.empty() )
+        {
+            return false;
+        }
+        job = std::move( m_reimports->Queued.front() );
+        m_reimports->Queued.pop_front();
+        m_reimports->Running.push_back( job.Path );
+    }
+    {
+        OPTICK_EVENT( "MetaBase::Export" );
+        WorkStatus::Scope status( "Importing " + std::filesystem::path( job.Path ).filename().string() );
+        job.Meta->Export();
+    }
+    {
+        std::lock_guard<std::mutex> lock( m_reimports->Mutex );
+        m_reimports->Running.erase( std::find( m_reimports->Running.begin(), m_reimports->Running.end(), job.Path ) );
+        m_reimports->Done.push_back( std::move( job ) );
+    }
+    m_reimports->WorkDone.notify_all();
+    return true;
+}
+
+
 std::vector<std::string> ResourceCache::PumpReimports()
 {
+    bool helping = false;
+    {
+        std::lock_guard<std::mutex> lock( m_reimports->Mutex );
+        helping = m_reimports->Threads.empty();
+    }
+    if( helping && Jobs::IsNoThreads() )
+    {
+        // No reimport threads: one export a frame here (a cook can take seconds).
+        HelpWithQueuedReimport();
+    }
     std::unordered_map<std::string, SharedPtr<MetaBase>> deferred;
     {
         std::lock_guard<std::mutex> lock( m_reimports->Mutex );
@@ -792,6 +874,13 @@ std::vector<std::string> ResourceCache::WaitForReimports()
     std::vector<std::string> reloaded;
     while( true )
     {
+        if( Jobs::IsNoThreads() )
+        {
+            // Nobody else runs them: do every queued export here.
+            while( HelpWithQueuedReimport() )
+            {
+            }
+        }
         {
             std::unique_lock<std::mutex> lock( m_reimports->Mutex );
             m_reimports->WorkDone.wait( lock, [this] { return m_reimports->Queued.empty() && m_reimports->Running.empty(); } );
