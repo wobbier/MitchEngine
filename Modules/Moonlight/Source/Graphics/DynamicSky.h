@@ -50,11 +50,29 @@ namespace Moonlight
     //     haze set by the turbidity;
     //   - the sun and a phase-lit moon placed by the date, time of day and latitude, and a star field
     //     with the Milky Way turning with the sidereal time;
-    //   - raymarched volumetric clouds (Schneider 2015 style noise, generated at start-up on worker
-    //     threads) accumulated over frames at half resolution.
+    //   - raymarched volumetric clouds accumulated over frames at half resolution: cumulus grown as
+    //     forms at start-up (on worker threads) and baked into a volume the march steps by, carved
+    //     with noise: a layer, cumulus congestus standing up from its base, cumulonimbus towers
+    //     toward the horizon and a thin high deck of cirrus.
     // World directions: +Y up, +Z north, +X east. Directional lights follow these bodies for
     // procedural skies unless their source is Manual (authored rotation and colour apply);
     // scenes without a sky-driven directional get automatic shadow-casting lights.
+    // What a ProceduralSkySettings::CloudQuality buys: how much of the screen's resolution the
+    // clouds' picture has, and how finely a ray through them is marched and lit.
+    struct CloudLevels
+    {
+        float PictureScale = 0.5f;      // of the camera's render size, each way
+        float Steps = 128.f;            // iterations a ray is given at most
+        float StepLength = 1.f;         // the fine step's length (1 standard; less: finer)
+        float LightSteps = 5.f;         // samples toward each light
+        float CarvedLightSteps = 2.f;   // of those, the first ones that see the cloud's billows (the rest its form alone)
+        float LightStepGrowth = 2.3f;   // each of them is this many times longer than the one before
+        float FineDistance = 6.f;       // km from the viewer to which the finest billows are carved
+
+        static constexpr float kStandard = 1.f;
+        static CloudLevels For( float InQuality );
+    };
+
     class DynamicSky
     {
     public:
@@ -75,6 +93,15 @@ namespace Moonlight
         // Binds the sky for an environment probe face and returns the program to submit.
         const ShaderCommand& BindCapture();
 
+        // The texture whose blue channel the sun's cloud shadow map is drawn to (the environment
+        // BRDF table: see GetCloudShadow), once, before the first ApplySettings.
+        void SetCloudShadowTarget( bgfx::TextureHandle InTexture, uint16_t InSize );
+        // The cloud shadow map this camera's sun is shaded by, for the lit shaders' u_cloudShadow
+        // (Lighting.sh): the world x and z it is centred on, 1 / its width in metres and the world
+        // height it was made for. False (and a zero width) when there is none: the sun's light
+        // then carries the clouds' shade itself, the same everywhere.
+        bool GetCloudShadow( float OutParams[4] ) const;
+
         const SkyDirectionalLights& GetDirectionalLights() const { return m_directionalLights; }
         const SolarEclipse& GetEclipse() const { return m_eclipse; }
         // Sky ambient for the hemisphere fallback (used until an environment probe is ready).
@@ -86,28 +113,46 @@ namespace Moonlight
         // scene while its camera is inside a cloud, which the sky pass alone can't do (it draws
         // behind the scene). 0 until the cloud noise is ready.
         float SampleCloudDensity( const ProceduralSkySettings& InSettings, const bx::Vec3& InPosition ) const;
+        // The most CloudQuality any camera's sky is drawn at (0: as each asks), for the renderer's
+        // feature caps: it masks the setting as frames render and leaves the authored value alone.
+        void SetMaxCloudQuality( float InMax ) { m_maxCloudQuality = InMax; }
 
 
     private:
         struct Noise
         {
             std::vector<uint8_t> Shape;     // kShapeSize^3, R8
-            std::vector<uint8_t> Detail;    // kDetailSize^3, R8
-            std::vector<uint8_t> Weather;   // kWeatherSize^2, RG8: coverage, cloud type
+            std::vector<uint8_t> Detail;    // kDetailSize^3, RGBA8: billows, finer billows, wisps, a smooth noise
+            std::vector<uint8_t> Weather;   // RGBA8: the layer's cover and the heaps' over tens of kilometres, a warp
+            // The cloud forms, RG16: how deep inside one of the layer's cumulus each texel lies, and
+            // inside a heap. Rank (RGBA16, over the ground): how late each one's cloud there comes up
+            // as the cover rises, and where the heap there stands. The tables: what a 0..1 setting gives back of what the ranks
+            // took off the forms, and how far it swells them past their full size.
+            std::vector<uint16_t> Field;
+            std::vector<uint16_t> Rank;
+            std::vector<uint8_t> Apart;     // R8: how far each point of the ground is from where another heap's ground begins
+            std::vector<float> LayerOffsets;
+            std::vector<float> LayerSwell;
+            std::vector<float> HeapOffsets;
+            std::vector<float> HeapSwell;
+            std::vector<uint8_t> High;      // kHighSize^2, RG8: the high deck's cirrus fibres (along +x), its ripples
         };
         static void GenerateNoise( Noise& OutNoise );
 
         bool EnsureNoise();
         bool CloudsEnabled() const;
         float CloudVisibility( const bx::Vec3& InLightDir ) const;
+        float HighCloudOpacity( float InX, float InZ ) const;
+        // The clouds' density (0..1) at a point (km) of this camera's sky, and of any sky.
         float CloudDensity( float InX, float InAltitude, float InZ ) const;
         float CloudDensity( const ProceduralSkySettings& InSettings, const float InWind[3], float InX, float InAltitude, float InZ, float InViewerX, float InViewerZ ) const;
         static void WindOffset( const ProceduralSkySettings& InSettings, float InTimeSeconds, float OutWind[3] );
         void UpdateSceneLight();
-        void SetCommonUniforms( bool InClouds, float InSteps, float InLightSteps );
+        void SetCommonUniforms( bool InClouds, const CloudLevels& InLevels );
         void BindTextures( bool InClouds );
         void RenderLuts( ViewAllocator& InViews );
         void RenderClouds( ViewAllocator& InViews, CameraData& InCamera );
+        void RenderCloudShadow( ViewAllocator& InViews );
         void ComputeBasis( const CameraData& InCamera, float OutRight[4], float OutUp[4], float OutForward[4], float& OutTanX, float& OutTanY ) const;
         void DrawVeil( bgfx::ViewId InView, const CameraData& InCamera, bgfx::TextureHandle InClouds );
 
@@ -117,8 +162,10 @@ namespace Moonlight
         ShaderCommand m_multiScatterProgram;
         ShaderCommand m_skyViewProgram;
         ShaderCommand m_cloudProgram;
+        ShaderCommand m_cloudResolveProgram;
         ShaderCommand m_captureProgram;
         ShaderCommand m_veilProgram;
+        ShaderCommand m_shadowProgram;
 
         // Lookup tables
         bgfx::TextureHandle m_transmittanceLut = BGFX_INVALID_HANDLE;
@@ -136,6 +183,10 @@ namespace Moonlight
         bgfx::TextureHandle m_shapeTexture = BGFX_INVALID_HANDLE;
         bgfx::TextureHandle m_detailTexture = BGFX_INVALID_HANDLE;
         bgfx::TextureHandle m_weatherTexture = BGFX_INVALID_HANDLE;
+        bgfx::TextureHandle m_fieldTexture = BGFX_INVALID_HANDLE;
+        bgfx::TextureHandle m_rankTexture = BGFX_INVALID_HANDLE;
+        bgfx::TextureHandle m_highTexture = BGFX_INVALID_HANDLE;
+        bgfx::TextureHandle m_apartTexture = BGFX_INVALID_HANDLE;
         bgfx::TextureHandle m_blackTexture = BGFX_INVALID_HANDLE;
         bgfx::TextureHandle m_blackVolume = BGFX_INVALID_HANDLE;
 
@@ -145,6 +196,7 @@ namespace Moonlight
         bgfx::UniformHandle u_skyMoon = BGFX_INVALID_HANDLE;
         bgfx::UniformHandle u_skyMoonColor = BGFX_INVALID_HANDLE;
         bgfx::UniformHandle u_skyAtmosphere = BGFX_INVALID_HANDLE;
+        bgfx::UniformHandle u_skyGround = BGFX_INVALID_HANDLE;
         bgfx::UniformHandle u_skyCamera = BGFX_INVALID_HANDLE;
         bgfx::UniformHandle u_skyScattering = BGFX_INVALID_HANDLE;
         bgfx::UniformHandle u_skyBasisRight = BGFX_INVALID_HANDLE;
@@ -162,19 +214,33 @@ namespace Moonlight
         bgfx::UniformHandle u_cloudLayer = BGFX_INVALID_HANDLE;
         bgfx::UniformHandle u_cloudWind = BGFX_INVALID_HANDLE;
         bgfx::UniformHandle u_cloudMarch = BGFX_INVALID_HANDLE;
+        bgfx::UniformHandle u_cloudQuality = BGFX_INVALID_HANDLE;
         bgfx::UniformHandle u_cloudConvection = BGFX_INVALID_HANDLE;
+        bgfx::UniformHandle u_cloudHeaps = BGFX_INVALID_HANDLE;
+        bgfx::UniformHandle u_cloudMotion = BGFX_INVALID_HANDLE;
+        bgfx::UniformHandle u_cloudShadowMap = BGFX_INVALID_HANDLE;
+        bgfx::UniformHandle u_cloudField = BGFX_INVALID_HANDLE;
+        bgfx::UniformHandle u_cloudTowers = BGFX_INVALID_HANDLE;
         bgfx::UniformHandle u_cloudHistoryRight = BGFX_INVALID_HANDLE;
         bgfx::UniformHandle u_cloudHistoryUp = BGFX_INVALID_HANDLE;
         bgfx::UniformHandle u_cloudHistoryForward = BGFX_INVALID_HANDLE;
         bgfx::UniformHandle u_cloudFrame = BGFX_INVALID_HANDLE;
+        bgfx::UniformHandle u_cloudTarget = BGFX_INVALID_HANDLE;
         bgfx::UniformHandle s_skyTransmittance = BGFX_INVALID_HANDLE;
         bgfx::UniformHandle s_skyMultiScatter = BGFX_INVALID_HANDLE;
         bgfx::UniformHandle s_skyView = BGFX_INVALID_HANDLE;
         bgfx::UniformHandle s_skyClouds = BGFX_INVALID_HANDLE;
         bgfx::UniformHandle s_cloudHistory = BGFX_INVALID_HANDLE;
+        bgfx::UniformHandle s_cloudHistoryDistance = BGFX_INVALID_HANDLE;
+        bgfx::UniformHandle s_cloudMarched = BGFX_INVALID_HANDLE;
+        bgfx::UniformHandle s_cloudMarchedDistance = BGFX_INVALID_HANDLE;
         bgfx::UniformHandle s_cloudShape = BGFX_INVALID_HANDLE;
         bgfx::UniformHandle s_cloudDetail = BGFX_INVALID_HANDLE;
         bgfx::UniformHandle s_cloudWeather = BGFX_INVALID_HANDLE;
+        bgfx::UniformHandle s_cloudField = BGFX_INVALID_HANDLE;
+        bgfx::UniformHandle s_cloudRank = BGFX_INVALID_HANDLE;
+        bgfx::UniformHandle s_cloudHigh = BGFX_INVALID_HANDLE;
+        bgfx::UniformHandle s_cloudApart = BGFX_INVALID_HANDLE;
 
         // This camera's sky (ApplySettings)
         ProceduralSkySettings m_settings;
@@ -186,6 +252,13 @@ namespace Moonlight
         float m_aerosol = 1.f;
         float m_windOffset[3] = { 0.f, 0.f, 0.f };
         bool m_showsSky = false;                    // the camera's background is this sky
+        // The sun's cloud shadow map: where it is drawn, and whether this camera's sun is shaded
+        // by it (else by one visibility for the whole scene).
+        bgfx::FrameBufferHandle m_cloudShadowBuffer = BGFX_INVALID_HANDLE;
+        uint16_t m_cloudShadowSize = 0;
+        bool m_cloudShadowActive = false;
+        float m_maxCloudQuality = 0.f;
+        float m_cameraWorld[3] = { 0.f, 0.f, 0.f };
         SkyDirectionalLights m_directionalLights;
         SolarEclipse m_eclipse;
         bx::Vec3 m_ambientSky = { 0.f, 0.f, 0.f };

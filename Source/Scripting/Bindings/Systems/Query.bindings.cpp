@@ -549,23 +549,10 @@ static void Eng_Camera_ScreenToRay( EntityID inCamera, Vector2* inScreen, Vector
 {
     *outOrigin = Vector3();
     *outDirection = Vector3( 0.f, 0.f, 1.f );
-    glm::mat4 viewProjection;
-    Vector2 size;
-    if( !ViewProjection( inCamera, viewProjection, size ) )
+    if( Camera* camera = ComponentOf<Camera>( inCamera ) )
     {
-        return;
+        camera->ScreenToRay( *inScreen, *outOrigin, *outDirection );
     }
-    const glm::mat4 inverse = glm::inverse( viewProjection );
-    const float x = inScreen->x / size.x * 2.f - 1.f;
-    const float y = 1.f - inScreen->y / size.y * 2.f;
-    const float nearDepth = bgfx::getCaps()->homogeneousDepth ? -1.f : 0.f;
-    glm::vec4 nearPoint = inverse * glm::vec4( x, y, nearDepth, 1.f );
-    glm::vec4 farPoint = inverse * glm::vec4( x, y, 1.f, 1.f );
-    nearPoint /= nearPoint.w;
-    farPoint /= farPoint.w;
-    const glm::vec3 direction = glm::normalize( glm::vec3( farPoint ) - glm::vec3( nearPoint ) );
-    *outOrigin = Vector3( nearPoint.x, nearPoint.y, nearPoint.z );
-    *outDirection = Vector3( direction.x, direction.y, direction.z );
 }
 
 

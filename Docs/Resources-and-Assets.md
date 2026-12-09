@@ -20,7 +20,7 @@ Cooking is driven by metadata, not by a build step: in `ME_TOOLS` builds, `Get` 
 | `Modules/Dementia/Source/Resource/MetaFile.h` | `MetaBase` — sidecar contract: `Export()`, `GetExtension2()`, `FlaggedForExport` |
 | `Modules/Dementia/Source/Resource/MetaRegistry.h` | Extension → metadata factory map, `ME_REGISTER_METADATA` |
 | `Modules/Dementia/Source/Resource/AssetMetaCache.h` / `.cpp` | Timestamp cache backing the "was it modified" check |
-| `Modules/Moonlight/Source/Graphics/Texture.h` / `Modules/Moonlight/Source/Graphics/Texture.cpp` | Texture resource + `texturec` cook; `Texture::LoadRuntimeImage` |
+| `Modules/Moonlight/Source/Graphics/Texture.h` / `Modules/Moonlight/Source/Graphics/Texture.cpp` | Texture resource + `texturec` cook; `Texture::LoadRuntimeImage`; `Texture::CreateExternal` (a non-owning texture over a handle made elsewhere, e.g. a UI surface's target) |
 | `Modules/Moonlight/Source/Graphics/RuntimeImage.h` / `Modules/Moonlight/Source/Graphics/RuntimeImage.cpp` | Runtime images' CPU half: header check, decode, area downscale and mips in linear light (no GPU, any thread) |
 | `Modules/Moonlight/Source/Graphics/ModelResource.h` / `Modules/Moonlight/Source/Graphics/ModelResource.cpp` | Assimp model resource + `assbin` cook |
 | `Modules/Moonlight/Source/Graphics/ShaderFile.h` | Shader binary resource + `shaderc` cook (see `Docs/Materials-and-Shaders.md`) |

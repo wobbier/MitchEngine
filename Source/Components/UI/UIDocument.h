@@ -3,7 +3,8 @@
 #include "ECS/ComponentDetail.h"
 #include "Path.h"
 
-// An RmlUi document (.rml) shown by RmlUiCore in the main UI context. Scenes saved with the
+// An RmlUi document (.rml) shown by RmlUiCore in the main UI context, or on the entity's mesh
+// when it also has a UISurface (UISurface.h). Scenes saved with the
 // retired Ultralight BasicUIView load as one of these (page.html -> page.rml).
 class UIDocument final
     : public Component<UIDocument>
@@ -31,6 +32,8 @@ public:
 private:
     // The loaded document, owned by the context (RmlUiCore closes it on remove).
     void* m_document = nullptr;
+    // The Rml::Context it was loaded into: the screen's, or a UISurface's.
+    void* m_context = nullptr;
 };
 
 ME_REGISTER_COMPONENT_FOLDER( UIDocument, "UI" )

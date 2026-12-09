@@ -2,6 +2,7 @@
 #include "ECS/Core.h"
 #include "Dementia.h"
 #include "Events/EventReceiver.h"
+#include "ECS/EntityID.h"
 #include "Math/Vector2.h"
 
 #include <bgfx/bgfx.h>
@@ -12,8 +13,17 @@
 #include <vector>
 
 class BGFXRenderer;
+class Camera;
+class Entity;
 class RmlScriptModels;
 class UIDocument;
+class UISurface;
+
+namespace Moonlight
+{
+    class Material;
+    class Texture;
+}
 
 namespace Rml
 {
@@ -26,6 +36,8 @@ namespace Rml
 // renderer composites over the main camera (RenderView::UIComposite), so the editor's game
 // view shows them too. Mouse, keyboard and synthesized text input feed the context, .rml and
 // .rcss edits hot reload, and the RmlUi debugger toggles on F7 outside retail builds.
+// A UIDocument on an entity with a UISurface shows on that entity's mesh instead: its own context
+// and target (RenderView::RmlSurfaceFirst on), made while the document is shown.
 // One step of menu navigation, whatever device it came from. The gamepad's dpad, South and East
 // arrive as these; a game feeds its own devices through RmlUiCore::InjectUiNav.
 enum class UiNavAction
@@ -85,9 +97,16 @@ public:
     void HideOverlay( const std::string& InPath );
     bool IsOverlayShown( const std::string& InPath ) const;
 
+    // The screen's context (in-world surfaces have their own).
     Rml::Context* GetContext() const { return m_context; }
-    // True while the pointer is over (or dragging in) a document: game input should yield.
+    // True while the pointer is over (or dragging in) a document, or on an interactive surface's
+    // page: game input should yield.
     bool WantsMouse() const;
+    // The context the keys and navigation go to: the latest shown interactive surface's while one
+    // is up, otherwise the screen's.
+    Rml::Context* GetInputContext() const;
+    // The in-world surfaces showing a page this frame.
+    int GetShownSurfaceCount() const;
 
     // Script-owned view models (UI-3): values live here (not in C#), so they survive hot
     // reloads; the Rml data model binds lazily in Update and documents referencing a model
@@ -168,9 +187,9 @@ private:
 #if USING( ME_RMLUI )
     void EnsureContext( const Vector2& InSize );
     void EnsureRenderTarget( uint16_t InWidth, uint16_t InHeight );
-    void LoadDocument( UIDocument& InDocument );
+    void LoadDocument( UIDocument& InDocument, Rml::Context* InContext );
     void CloseDocument( UIDocument& InDocument );
-    void ProcessInput();
+    void ProcessInput( Camera& InCamera );
     void ApplyRequestedCursor();
     void HotReload();
     void SyncModels();
@@ -198,7 +217,51 @@ private:
     bool m_gamepadNavDown[6] = {};   // dpad, south and east, for press transitions
     bool m_gamepadNavEnabled = true; // SetGamepadNavEnabled
     bool m_backPressed = false;      // WasUiBackPressed; cleared when the UI updates
-    bool FocusFirstElement();
+    bool FocusFirstElement( Rml::Context& InContext );
+
+    // In-world surfaces (UISurface): one per entity whose document is shown.
+    struct Surface
+    {
+        EntityID Owner;
+        Rml::Context* Context = nullptr;
+        std::string ContextName;
+        Vector2 Size;
+        float DpRatio = 1.f;
+        bgfx::FrameBufferHandle FrameBuffer = BGFX_INVALID_HANDLE;
+        bgfx::TextureHandle ColorTexture = BGFX_INVALID_HANDLE;
+        uint16_t TargetWidth = 0;
+        uint16_t TargetHeight = 0;
+        int TargetRequest = -1;
+        std::shared_ptr<Moonlight::Texture> Texture;
+        // The material showing the page, and in which slots.
+        std::shared_ptr<Moonlight::Material> Material;
+        bool OnDiffuse = false;
+        bool OnEmissive = false;
+        uint64_t ShownOrder = 0;   // later shown surfaces take the keys
+        bool Interactive = false;
+        bool Seen = false;         // found again this update
+    };
+    std::vector<std::unique_ptr<Surface>> m_surfaces;
+    uint64_t m_surfaceShowCounter = 0;
+    bool m_surfaceLimitWarned = false;
+    Surface* FindSurface( const EntityID& InOwner ) const;
+    // Makes contexts for the surfaces whose documents are now shown and frees the rest.
+    void UpdateSurfaces();
+    void ReleaseSurface( Surface& InSurface );
+    void EnsureSurfaceTarget( Surface& InSurface );
+    void RenderSurfaces();
+    void ApplySurfaceMaterial( Surface& InSurface, Entity& InEntity, UISurface& InComponent );
+    void RestoreSurfaceMaterial( Surface& InSurface );
+    // The context InEntity's document belongs in: its surface's (null until that exists) or the
+    // screen's.
+    Rml::Context* ContextFor( Entity& InEntity ) const;
+    // Every live context: the screen's first.
+    std::vector<Rml::Context*> GetContexts() const;
+    // Mouse routing: the context that has the pointer this update and the ones each held
+    // button went down in, so a release (and a drag) ends where it started.
+    Rml::Context* m_mouseContext = nullptr;
+    Rml::Context* m_mouseDownContext[3] = {};
+    bool m_mouseOnSurface = false;
 
     BGFXRenderer* m_renderer = nullptr;
     Rml::Context* m_context = nullptr;

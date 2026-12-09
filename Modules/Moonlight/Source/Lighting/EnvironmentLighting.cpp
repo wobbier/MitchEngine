@@ -78,7 +78,9 @@ namespace Moonlight
         const uint16_t black[4 * 6] = {};
         m_fallbackCube = bgfx::createTextureCube( 1, false, 1, bgfx::TextureFormat::RGBA16F, kCubeSampler, bgfx::copy( black, sizeof( black ) ) );
         bgfx::setName( m_fallbackCube, "Environment Fallback" );
-        m_brdfLut = bgfx::createTexture2D( 128, 128, false, 1, bgfx::TextureFormat::RG16F, BGFX_TEXTURE_RT | BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP );
+        // (Its blue channel is the procedural sky's cloud shadow map, DynamicSky::RenderCloudShadow:
+        // the lit shaders use all sixteen sampler stages, and this texture had two channels spare.)
+        m_brdfLut = bgfx::createTexture2D( kBrdfLutSize, kBrdfLutSize, false, 1, bgfx::TextureFormat::RGBA16F, BGFX_TEXTURE_RT | BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP );
         bgfx::setName( m_brdfLut, "Environment BRDF" );
     }
 
@@ -384,7 +386,7 @@ namespace Moonlight
         float ortho[16];
         bx::mtxOrtho( ortho, 0.f, 1.f, 1.f, 0.f, 0.f, 100.f, 0.f, bgfx::getCaps()->homogeneousDepth );
         bgfx::setViewFrameBuffer( view, frameBuffer );
-        bgfx::setViewRect( view, 0, 0, 128, 128 );
+        bgfx::setViewRect( view, 0, 0, kBrdfLutSize, kBrdfLutSize );
         bgfx::setViewTransform( view, nullptr, ortho );
         Submit( view, m_brdfProgram );
         ReleaseFrameBuffers();

@@ -3,6 +3,7 @@
 
 #if USING( ME_RMLUI )
 
+#include "Components/UI/UISurface.h"
 #include "UI/Rml/RmlInterfaces.h"
 #include "UI/Rml/RmlRenderInterface.h"
 #include "UI/Rml/RmlScriptModels.h"
@@ -13,6 +14,7 @@
 #include <algorithm>
 #include <filesystem>
 #include <fstream>
+#include <glm/gtc/matrix_transform.hpp>
 #include <limits>
 #include <string>
 
@@ -304,6 +306,127 @@ TEST_CASE( "RmlUi: a script list drives data-for rows that grow, change and shri
     CHECK( models.GetListCount( "board", "players" ) == 1 );
     document->Close();
     rml.Frame();
+}
+
+
+TEST_CASE( "RmlUi: one script model feeds the screen's context and a surface's, and a new context binds without touching the old one" )
+{
+    RmlUiTest::NoopRml rml;
+    Rml::Context* surface = Rml::CreateContext( "surface-test", Rml::Vector2i( 640, 400 ) );
+    REQUIRE( surface != nullptr );
+    RmlScriptModels models;
+    models.Ensure( "shop" );
+    models.SetString( "shop", "status", "Loading" );
+    std::vector<RmlScriptModels::Materialized> materialized;
+    CHECK( models.Sync( { rml.Context }, &materialized ) );
+    REQUIRE( materialized.size() == 1 );
+    CHECK( materialized[0].Context == rml.Context );
+    CHECK( materialized[0].Model == "shop" );
+
+    // The surface's context arrives later: only it reports something new.
+    materialized.clear();
+    CHECK( models.Sync( { rml.Context, surface }, &materialized ) );
+    REQUIRE( materialized.size() == 1 );
+    CHECK( materialized[0].Context == surface );
+
+    const char* source = "<rml><head><style>body { font-family: Inter; }</style></head><body data-model=\"shop\"><p id=\"status\">{{ status }}</p></body></rml>";
+    Rml::ElementDocument* screenDocument = rml.Context->LoadDocumentFromMemory( source );
+    Rml::ElementDocument* surfaceDocument = surface->LoadDocumentFromMemory( source );
+    REQUIRE( screenDocument != nullptr );
+    REQUIRE( surfaceDocument != nullptr );
+    screenDocument->Show();
+    surfaceDocument->Show();
+    rml.Frame();
+    surface->Update();
+
+    // A change reaches both.
+    models.SetString( "shop", "status", "12 songs" );
+    materialized.clear();
+    CHECK_FALSE( models.Sync( { rml.Context, surface }, &materialized ) );
+    CHECK( materialized.empty() );
+    rml.Frame();
+    surface->Update();
+    CHECK( screenDocument->GetElementById( "status" )->GetInnerRML() == "12 songs" );
+    CHECK( surfaceDocument->GetElementById( "status" )->GetInnerRML() == "12 songs" );
+
+    // A context that goes away is forgotten: a new one at any address binds afresh.
+    surfaceDocument->Close();
+    surface->Update();
+    models.Forget( surface );
+    Rml::RemoveContext( "surface-test" );
+    screenDocument->Close();
+    rml.Frame();
+}
+
+
+TEST_CASE( "UISurface: a ray maps to the page's pixel through the face and the material's tiling" )
+{
+    const Vector2 resolution( 1000.f, 500.f );
+    Vector2 pixel;
+    float distance = 0.f;
+
+    // A box 2 x 1 (half extents 1 x 0.5) at the origin, its -Z face toward a viewer at z = -10.
+    const Matrix4 box( glm::scale( glm::mat4( 1.f ), glm::vec3( 1.f, 0.5f, 0.1f ) ) );
+    // The face's centre is the page's centre.
+    REQUIRE( UISurface::RayToPixel( box, UISurface::SurfaceFace::NegativeZ, Vector2( 1.f, 1.f ), Vector2( 0.f, 0.f ), resolution,
+        Vector3( 0.f, 0.f, -10.f ), Vector3( 0.f, 0.f, 1.f ), pixel, &distance ) );
+    CHECK( pixel.x == doctest::Approx( 500.f ) );
+    CHECK( pixel.y == doctest::Approx( 250.f ) );
+    CHECK( distance == doctest::Approx( 9.9f ) );
+
+    // Towards the viewer's top right: u grows to +X. The Cube's -Z face has v = 0 at -Y, so the
+    // top is v = 1 untiled, and v = 0 (the page's first row) with the flipping tiling.
+    REQUIRE( UISurface::RayToPixel( box, UISurface::SurfaceFace::NegativeZ, Vector2( 1.f, 1.f ), Vector2( 0.f, 0.f ), resolution,
+        Vector3( 0.75f, 0.25f, -10.f ), Vector3( 0.f, 0.f, 1.f ), pixel ) );
+    CHECK( pixel.x == doctest::Approx( 875.f ) );
+    CHECK( pixel.y == doctest::Approx( 375.f ) );
+    REQUIRE( UISurface::RayToPixel( box, UISurface::SurfaceFace::NegativeZ, Vector2( 1.f, -1.f ), Vector2( 0.f, 1.f ), resolution,
+        Vector3( 0.75f, 0.25f, -10.f ), Vector3( 0.f, 0.f, 1.f ), pixel ) );
+    CHECK( pixel.x == doctest::Approx( 875.f ) );
+    CHECK( pixel.y == doctest::Approx( 125.f ) );
+
+    // Off the face, from behind it, along it, and facing away.
+    CHECK_FALSE( UISurface::RayToPixel( box, UISurface::SurfaceFace::NegativeZ, Vector2( 1.f, 1.f ), Vector2( 0.f, 0.f ), resolution,
+        Vector3( 1.5f, 0.f, -10.f ), Vector3( 0.f, 0.f, 1.f ), pixel ) );
+    CHECK_FALSE( UISurface::RayToPixel( box, UISurface::SurfaceFace::NegativeZ, Vector2( 1.f, 1.f ), Vector2( 0.f, 0.f ), resolution,
+        Vector3( 0.f, 0.f, 10.f ), Vector3( 0.f, 0.f, -1.f ), pixel ) );
+    CHECK_FALSE( UISurface::RayToPixel( box, UISurface::SurfaceFace::NegativeZ, Vector2( 1.f, 1.f ), Vector2( 0.f, 0.f ), resolution,
+        Vector3( -10.f, 0.f, -1.f ), Vector3( 1.f, 0.f, 0.f ), pixel ) );
+    CHECK_FALSE( UISurface::RayToPixel( box, UISurface::SurfaceFace::NegativeZ, Vector2( 1.f, 1.f ), Vector2( 0.f, 0.f ), resolution,
+        Vector3( 0.f, 0.f, -10.f ), Vector3( 0.f, 0.f, -1.f ), pixel ) );
+
+    // Moved and turned: a box at (5, 0, 0) turned 90 degrees about Y shows its -Z face to -X.
+    const Matrix4 turned( glm::rotate( glm::translate( glm::mat4( 1.f ), glm::vec3( 5.f, 0.f, 0.f ) ), glm::radians( 90.f ), glm::vec3( 0.f, 1.f, 0.f ) ) );
+    REQUIRE( UISurface::RayToPixel( turned, UISurface::SurfaceFace::NegativeZ, Vector2( 1.f, 1.f ), Vector2( 0.f, 0.f ), resolution,
+        Vector3( 0.f, 0.f, 0.f ), Vector3( 1.f, 0.f, 0.f ), pixel, &distance ) );
+    CHECK( pixel.x == doctest::Approx( 500.f ) );
+    CHECK( pixel.y == doctest::Approx( 250.f ) );
+    CHECK( distance == doctest::Approx( 4.f ) );
+}
+
+
+TEST_CASE( "UISurface: settings survive a save and load" )
+{
+    UISurface surface;
+    surface.Resolution = Vector2( 1280.f, 828.f );
+    surface.Face = UISurface::SurfaceFace::PositiveY;
+    surface.DpRatio = 1.5f;
+    surface.ClearColor = Vector3( 0.1f, 0.2f, 0.3f );
+    surface.Interactive = false;
+    surface.ShowOnDiffuse = false;
+    json saved;
+    surface.OnSerialize( saved );
+
+    UISurface loaded;
+    loaded.OnDeserialize( saved );
+    CHECK( loaded.Resolution.x == doctest::Approx( 1280.f ) );
+    CHECK( loaded.Resolution.y == doctest::Approx( 828.f ) );
+    CHECK( loaded.Face == UISurface::SurfaceFace::PositiveY );
+    CHECK( loaded.DpRatio == doctest::Approx( 1.5f ) );
+    CHECK( loaded.ClearColor.z == doctest::Approx( 0.3f ) );
+    CHECK_FALSE( loaded.Interactive );
+    CHECK_FALSE( loaded.ShowOnDiffuse );
+    CHECK( loaded.ShowOnEmissive );
 }
 
 #endif

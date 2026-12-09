@@ -2,12 +2,12 @@
 
 Two UI systems coexist. **RmlUi** renders the game's HTML/CSS UI (`UIDocument` components shown by `RmlUiCore`) into a texture the renderer composites over the main camera, in the editor's game view as well as in shipped builds. **ImGui** renders editor chrome, debug tools and profiling overlays. Ultralight, the previous HTML UI, was removed in UI-5: its SDK, `UICore`, `BasicUIView`, the JS bridge and the GTK dependency stack are gone (see "Migrating Ultralight pages" below).
 
-> Verified against the UI-5 engine commit, 2026-10-25; text warm-up against fae5746c plus that change, 2026-11-30; debug panels against 8676cdcc plus that change, 2026-12-01.
+> Verified against the UI-5 engine commit, 2026-10-25; text warm-up against fae5746c plus that change, 2026-11-30; debug panels against 8676cdcc plus that change, 2026-12-01; in-world surfaces (`UISurface`) against 56867181 plus that change, 2026-12-02.
 
 ## Overview
 
 - `ThirdParty/RmlUi` + `ThirdParty/freetype` build from source on every platform behind `ME_RMLUI` (`DEFINE_ME_RMLUI`, always on; `Docs/Build-System.md`).
-- `RmlUiCore` is engine-owned (`Engine::RmlUi`), joins every world and is re-added after each scene load (`Docs/Architecture.md`). It runs one `Rml::Context` per world.
+- `RmlUiCore` is engine-owned (`Engine::RmlUi`), joins every world and is re-added after each scene load (`Docs/Architecture.md`). It runs one `Rml::Context` per world for the screen, plus one for each in-world surface whose page is shown (below).
 - A `UIDocument` component names an `.rml` file, with `Visible` and `SortOrder` (applied as the document's `z-index`). Documents load lazily once the main camera has an output size.
 - Files resolve through the VFS (game root over engine root, paks included). Time is fed simulated, so `--frame-time` captures are deterministic.
 - ImGui is gated by `ME_IMGUI` (editor, tools or profiling builds). It lives in `Modules/ImGUI/`, with the render backend in Moonlight's `ImGuiRenderer`.
@@ -18,6 +18,7 @@ Two UI systems coexist. **RmlUi** renders the game's HTML/CSS UI (`UIDocument` c
 |------|------|
 | `Source/Cores/UI/RmlUiCore.h` / `.cpp` | Context, document lifecycle, input, hot reload, inline actions, script view models, text scale and language |
 | `Source/Components/UI/UIDocument.h` / `.cpp` | The component: document path, visibility, sort order |
+| `Source/Components/UI/UISurface.h` / `.cpp` | Shows the entity's document on its mesh: resolution, face, dp ratio, clear colour, input, material slots; the ray-to-pixel mapping |
 | `Source/UI/Rml/RmlRenderInterface.*` | RmlUi on bgfx: compiled geometry, premultiplied alpha, scissor, transforms, stencil clip masks |
 | `Source/UI/Rml/RmlInterfaces.*` | System (time, cursor, string table) and VFS file interfaces |
 | `Source/UI/Rml/RmlInput.*` | Engine key codes to RmlUi key identifiers and characters |
@@ -44,6 +45,18 @@ flowchart LR
 - The UI's render target is **multisampled** (`RmlUiCore::SetAntialiasing`, 4 samples by default; the `Graphics.UIAntialiasing` player setting and **Game UI MSAA** in the RenderCore inspector). RmlUi draws boxes, borders and clip masks as hard-edged polygons, so without it anything under a `transform` (a 1° `rotate()`, a perspective tilt) stair-steps; axis-aligned UI looks the same either way, and text is bilinear-filtered regardless. The colour attachment resolves into a single-sample texture for the composite and the stencil attachment matches its sample count. `EnsureRenderTarget` steps down to what the backend's formats support (`GetActiveAntialiasing`). UI drawn straight into a target passed by someone else (`BeginFrame` without a framebuffer) gets that target's samples.
 - `RmlRenderInterface` compiles geometry into static buffers once and re-submits it. Per draw it sets the transform, scissor and texture. `border-radius` clipping uses stencil clip masks (inverse masks fall back to no clip). Layers, filters and shader decorators (`linear-gradient`, `box-shadow`, `filter`) aren't implemented yet; the vertex-colour `horizontal-gradient`/`vertical-gradient` decorators and `font-effect` (glow, shadow, outline) work.
 - `--no-ui` disables the composite. The editor's "Composite Game UI" render setting toggles it too.
+
+### In-world surfaces (`UISurface`)
+
+A `UIDocument` on an entity that also has a `UISurface` shows on that entity's mesh instead of over the screen: a laptop's screen, a menu on a monitor, a sign.
+
+- **Its own context and target.** While the document is `Visible`, `RmlUiCore` gives the surface an `Rml::Context` of `Resolution` pixels (dp ratio: the player's text scale times `DpRatio`) and an RGBA8 + stencil target with the screen UI's multisampling. It renders in its own view, `RenderView::RmlSurfaceFirst` onwards: 7 views, so at most 7 surfaces show at once, and an eighth waits (logged once) until one hides. The target is cleared to `ClearColor` (opaque), so pages whose backdrop is see-through still read.
+- **On the material.** The target is wrapped in a non-owning `Moonlight::Texture` (`Texture::CreateExternal`) and put in the mesh material's Diffuse and/or Emissive slots (`ShowOnDiffuse`, `ShowOnEmissive`) with `Material::CoverTexture`. A covered slot draws the page while the material keeps saving, and puts back, the texture it covers, so a scene saved while a page is up still names its own image. Where the backend's targets start at the bottom (OpenGL), the page is drawn flipped (`RmlRenderInterface::BeginFrame`'s `InFlipVertical`) so it reads the right way up.
+- **Lifetime.** Hiding the document closes it, uncovers the material, frees the target and removes the context: a hidden surface costs nothing and shows the mesh's own textures. A document is only ever loaded in the context it belongs to: adding or removing a `UISurface` in the editor moves it on the next update. `UISurface::IsShowing()` says whether the page is up.
+- **Placement.** The page lies on one face of the mesh's local -1..1 box (`Face`, -Z by default), with the primitive Cube's face UVs, mapped through the material's `Tiling` and `Offset` as its texture is. A mesh whose face spans -1..1 and whose UVs follow the Cube's works the same. `UISurface::GetWorldRect` gives the face in world space (centre, outward normal, right, up, half extents) for framing a camera on it.
+- **Input.** An `Interactive` surface takes the mouse: a ray from the main camera through the cursor (`Camera::ScreenToRay`) hits the face (`UISurface::RayToPixel`), the nearest hit wins, and the hit pixel goes to that context; anywhere else the screen's documents get the pointer. A button press goes to the context under the cursor and its release to the same one, so a drag that slides off still ends. Keys, synthesized text, `InjectUiKey`/`InjectUiNav` and the gamepad's navigation go to the latest-shown interactive surface while one is up (`GetInputContext`), otherwise to the screen. `WantsMouse()` is true over an interactive page too. Alt+Z leaves surfaces drawn (they are part of the scene) but takes their input away like the screen's.
+- **View models.** The script models (`RmlUiCore::Model*`) bind into every context, the screen's and each surface's, so a controller drives a page on a surface exactly as on the screen. A changed value is dirtied in all of them. When a model or value first binds somewhere, only the documents in that context that use that model (`data-model` on the body or an element in it) reload; a page opening its own model doesn't rebuild the rest.
+- **Not yet:** the target has no mips, so a page seen at a steep angle or far away aliases; pick a `Resolution` near the pixels the face covers when it's read. Only one face of one box; no curved screens.
 
 ### Profiling the UI (ME-318)
 

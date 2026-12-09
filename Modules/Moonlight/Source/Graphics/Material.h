@@ -183,6 +183,15 @@ namespace Moonlight
         // Empties every texture slot.
         void ClearTextures();
 
+        // Runtime only: shows InTexture in a slot without changing what the material saves. The slot
+        // draws InTexture, and OnSerialize keeps writing the texture it covers, so a scene saved
+        // meanwhile still names its own image. A second cover of the same slot swaps the shown
+        // texture and keeps the first covered one; UncoverTexture puts it back. For textures made
+        // at runtime (a UI surface's page, a video frame).
+        void CoverTexture( TextureType InType, std::shared_ptr<Moonlight::Texture> InTexture );
+        void UncoverTexture( TextureType InType );
+        bool IsTextureCovered( TextureType InType ) const;
+
         // Read freely; write through the setters above (or call MarkChanged() after a write).
         ME_MATERIAL_FIELD RenderingMode RenderMode = RenderingMode::Opaque;
         ME_MATERIAL_FIELD bool SupportsInstancing = false;
@@ -247,6 +256,9 @@ namespace Moonlight
 
     private:
         std::vector<std::shared_ptr<Texture>> Textures;
+        // CoverTexture: the textures the covered slots save and restore (null slots aren't covered).
+        std::vector<std::shared_ptr<Texture>> m_coveredTextures;
+        uint32_t m_coveredMask = 0;
         std::string TypeName;
         MaterialRevision m_revision;
     public:

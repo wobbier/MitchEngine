@@ -172,6 +172,10 @@ void HardwareProfile::Deserialize( const json& InJson )
         {
             Caps.MaxRenderScale = scale->get<float>();
         }
+        if( auto quality = caps->find( "MaxCloudQuality" ); quality != caps->end() && quality->is_number() )
+        {
+            Caps.MaxCloudQuality = quality->get<float>();
+        }
     }
 }
 
@@ -198,6 +202,7 @@ HardwareProfile::FeatureCaps HardwareProfile::Combine( const FeatureCaps& InA, c
     caps.DepthPrepass = InA.DepthPrepass && InB.DepthPrepass;
     caps.Compute = InA.Compute && InB.Compute;
     caps.MaxRenderScale = InA.MaxRenderScale <= 0.f ? std::max( InB.MaxRenderScale, 0.f ) : InB.MaxRenderScale <= 0.f ? InA.MaxRenderScale : std::min( InA.MaxRenderScale, InB.MaxRenderScale );
+    caps.MaxCloudQuality = InA.MaxCloudQuality <= 0.f ? std::max( InB.MaxCloudQuality, 0.f ) : InB.MaxCloudQuality <= 0.f ? InA.MaxCloudQuality : std::min( InA.MaxCloudQuality, InB.MaxCloudQuality );
     return caps;
 }
 
@@ -478,6 +483,7 @@ void HardwareBudget::ApplyCaps()
         out.DepthPrepass = caps.DepthPrepass;
         out.Compute = caps.Compute;
         out.MaxRenderScale = caps.MaxRenderScale;
+        out.MaxCloudQuality = std::max( caps.MaxCloudQuality, 0.f );
         out.PlayerRenderScale = m_playerRenderScale;
         out.PlayerDynamicResolution = m_playerDynamicResolution;
         out.PlayerUpscale = m_playerUpscale;

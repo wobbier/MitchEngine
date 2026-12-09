@@ -21,6 +21,7 @@
 #include "EditorApp.h"
 #include <Utils/EditorConfig.h>
 #include <Utils/PlatformUtils.h>
+#include <cstdio>
 #include <imgui.h>
 #include <imgui_internal.h>
 #include <misc/cpp/imgui_stdlib.h>
@@ -566,6 +567,11 @@ namespace
 				// The camera cache holds the authored values (the caps apply per render), so this shows what a cap trims.
 				row("Volumetric light samples", size(caps.MaxVolumetricLightSamples), caps.MaxVolumetricLightSamples > 0 && lightSamples > caps.MaxVolumetricLightSamples, std::to_string(lightSamples));
 				row("Froxel fog rows", size(caps.MaxFroxelRows), false, enforced && caps.MaxFroxelRows > 0 ? "Capped when drawn" : "The grid's own");
+				{
+					char quality[16];
+					std::snprintf(quality, sizeof(quality), "%.2g", caps.MaxCloudQuality);
+					row("Sky cloud quality", caps.MaxCloudQuality > 0.f ? std::string(quality) : std::string("Any"), false, enforced && caps.MaxCloudQuality > 0.f ? "Capped when drawn" : "Each sky's own");
+				}
 				feature("Temporal AA", caps.TemporalAA, taa);
 				feature("Environment lighting", caps.EnvironmentLighting, renderer.EnableEnvironmentLighting);
 				feature("Instancing", caps.Instancing, true);

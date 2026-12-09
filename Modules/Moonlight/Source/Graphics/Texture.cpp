@@ -459,6 +459,10 @@ namespace Moonlight
 
     bool Texture::LoadAsync()
     {
+        if( m_isExternal )
+        {
+            return true;
+        }
         // Pixels a cancelled load left behind (decoded, never uploaded) go before a new attempt.
         if( m_pendingImage )
         {
@@ -521,8 +525,41 @@ namespace Moonlight
     }
 
 
+    SharedPtr<Texture> Texture::CreateExternal( const std::string& InName, bgfx::TextureHandle InHandle, uint16_t InWidth, uint16_t InHeight )
+    {
+        auto texture = MakeShared<Texture>( Path( InName ), WrapMode::Clamp );
+        texture->m_isExternal = true;
+        texture->m_mips = 1;
+        texture->SetExternalHandle( InHandle, InWidth, InHeight );
+        return texture;
+    }
+
+
+    void Texture::SetExternalHandle( bgfx::TextureHandle InHandle, uint16_t InWidth, uint16_t InHeight )
+    {
+        if( !m_isExternal )
+        {
+            return;
+        }
+        const bool changed = TexHandle.idx != InHandle.idx;
+        TexHandle = InHandle;
+        m_ownsHandle = false;
+        mWidth = InWidth;
+        mHeight = InHeight;
+        if( changed )
+        {
+            // Materials hash the handle into their batch keys (ME-399).
+            MaterialRevision::MarkExternalChange();
+        }
+    }
+
+
     bool Texture::FinishAsyncLoad()
     {
+        if( m_isExternal )
+        {
+            return bgfx::isValid( TexHandle );
+        }
         if( m_hasPendingRenderSettings )
         {
             m_hasPendingRenderSettings = false;
@@ -607,6 +644,10 @@ namespace Moonlight
 
     void Texture::Reload()
     {
+        if( m_isExternal )
+        {
+            return;
+        }
         if( m_isRenderTarget || RenderTextureSettings::IsRenderTexturePath( FilePath.GetLocalPathString() ) )
         {
             // Keep the image (and the handles materials bind) unless the settings changed.

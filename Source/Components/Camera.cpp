@@ -11,6 +11,7 @@
 #include <Graphics/Material.h>
 #include <cmath>
 #include "Engine/ProjectSettings.h"
+#include "Core/CommandLine.h"
 
 namespace
 {
@@ -39,6 +40,8 @@ ME_REFLECT_BEGIN( Moonlight::ProceduralSkySettings )
     ME_FIELD( Latitude ).Range( -90.f, 90.f ).Unit( Reflection::Unit::Degrees );
     ME_FIELD( Turbidity ).Range( 1.f, 10.f );
     ME_FIELD( Month ).Range( 0.f, 11.f );
+    ME_FIELD( NorthOffset ).Display( "North Offset" ).Range( -360.f, 360.f ).Unit( Reflection::Unit::Degrees ).Tooltip( "Degrees clockwise from +Z that north lies: turns the sun, moon, stars and wind round the scene" );
+    ME_FIELD( GroundColor ).Display( "Ground Color" ).Color().Tooltip( "The planet's ground as the sky shows it below the horizon and as it lights the clouds from below" );
     ME_FIELD( MoonPhase ).Display( "Moon Phase" ).Range( 0.f, 1.f );
     ME_FIELD( MoonOrbitInclination ).Display( "Moon Orbit Inclination" ).Range( 0.f, 10.f ).Unit( Reflection::Unit::Degrees ).Tooltip( "Degrees from the ecliptic. Set to 0 with Moon Phase 0 for a solar eclipse; relative Sun/Moon Size controls partial, total or annular coverage." );
     ME_FIELD( MoonAscendingNode ).Display( "Moon Ascending Node" ).Range( 0.f, 360.f ).Unit( Reflection::Unit::Degrees ).Tooltip( "Degrees along the ecliptic where the tilted lunar orbit crosses it; eclipses occur near a node." );
@@ -56,6 +59,13 @@ ME_REFLECT_BEGIN( Moonlight::ProceduralSkySettings )
     ME_FIELD( Convection ).Range( 0.f, 1.f ).Unit( Reflection::Unit::Percent ).Tooltip( "Heaped cloud tops, and cumulonimbus towers standing up out of the layer far off" );
     ME_FIELD( CloudClearing ).Display( "Cloud Clearing" ).Range( 0.f, 1.f ).Unit( Reflection::Unit::Percent ).Tooltip( "How much the cloud thins out round the camera: a gap to climb through" );
     ME_FIELD( CloudClearingRadius ).Display( "Cloud Clearing Radius" ).Range( 10.f, 20000.f ).Unit( Reflection::Unit::Meters ).Log();
+    ME_FIELD( CloudHeaps ).Display( "Cloud Heaps" ).Range( 0.f, 1.f ).Unit( Reflection::Unit::Percent ).Tooltip( "Cumulus congestus standing up from the cloud base, near and far" );
+    ME_FIELD( CloudHeapHeight ).Display( "Cloud Heap Height" ).Range( 200.f, 9000.f ).Unit( Reflection::Unit::Meters ).Log().Tooltip( "From the cloud base to the tallest heap's top" );
+    ME_FIELD( CloudHeapClearing ).Display( "Cloud Heap Clearing" ).Range( 0.f, 1.f ).Unit( Reflection::Unit::Percent ).Tooltip( "Keeps the heaps off the camera: none stands with any of it inside the clearing radius, each whole or gone" );
+    ME_FIELD( HighCloud ).Display( "High Cloud" ).Range( 0.f, 1.f ).Unit( Reflection::Unit::Percent ).Tooltip( "Cirrus streaks and altocumulus ripples in a thin deck high above" );
+    ME_FIELD( HighCloudAltitude ).Display( "High Cloud Altitude" ).Range( 3000.f, 14000.f ).Unit( Reflection::Unit::Meters );
+    ME_FIELD( CloudShadows ).Display( "Cloud Shadows" ).Tooltip( "The clouds shade the sun's light where their shadows fall, instead of dimming it over the whole scene at once" );
+    ME_FIELD( CloudQuality ).Display( "Cloud Quality" ).Range( 0.25f, 4.f ).Tooltip( "How finely the clouds are drawn (1 standard): the cloud pass costs about in proportion. Capped by the hardware profile's or quality preset's MaxCloudQuality" );
 ME_REFLECT_END()
 
 ME_REFLECT_BEGIN( Camera )
@@ -252,6 +262,17 @@ Moonlight::ProceduralSkySettings Camera::GetSkySettings( float deltaTime )
     settings.Time = m_skyTime;
     settings.MoonPhase = m_moonPhase;
     settings.AnimationTime = m_skyAnimationTime;
+    // --sky-settings '{"Time":17.5,"CloudCoverage":0.4}': these fields over every procedural
+    // sky's own, whatever sets them, for captures and for trying a sky out.
+    static const json kOverride = []() {
+        const std::string text = CommandLine::GetString( "--sky-settings", "" );
+        json parsed = text.empty() ? json() : json::parse( text, nullptr, false );
+        return parsed.is_object() ? parsed : json();
+    }();
+    if( kOverride.is_object() )
+    {
+        Reflection::FromJson( Moonlight::ProceduralSkySettings::StaticType(), &settings, kOverride );
+    }
     return settings;
 }
 
@@ -368,6 +389,32 @@ void Camera::GetPixelPerfectSize( uint32_t& OutFactor, uint32_t& OutWidth, uint3
     const Vector2 size = GetViewportSize();
     Moonlight::ComputePixelPerfect( static_cast<uint32_t>( size.x ), static_cast<uint32_t>( size.y ),
         static_cast<uint32_t>( std::max( ReferenceResolution.x, 1.f ) ), static_cast<uint32_t>( std::max( ReferenceResolution.y, 1.f ) ), OutFactor, OutWidth, OutHeight );
+}
+
+
+bool Camera::ScreenToRay( const Vector2& InScreen, Vector3& OutOrigin, Vector3& OutDirection ) const
+{
+    OutOrigin = Vector3();
+    OutDirection = Vector3( 0.f, 0.f, 1.f );
+    const Vector2 size = GetViewportSize();
+    if( size.x <= 0.f || size.y <= 0.f )
+    {
+        return false;
+    }
+    // World to clip space: projection * view (bx matrices, read as glm's column-major).
+    const glm::mat4 viewProjection = GetProjectionMatrix().GetInternalMatrix() * WorldToCamera.GetInternalMatrix();
+    const glm::mat4 inverse = glm::inverse( viewProjection );
+    const float x = InScreen.x / size.x * 2.f - 1.f;
+    const float y = 1.f - InScreen.y / size.y * 2.f;
+    const float nearDepth = bgfx::getCaps()->homogeneousDepth ? -1.f : 0.f;
+    glm::vec4 nearPoint = inverse * glm::vec4( x, y, nearDepth, 1.f );
+    glm::vec4 farPoint = inverse * glm::vec4( x, y, 1.f, 1.f );
+    nearPoint /= nearPoint.w;
+    farPoint /= farPoint.w;
+    const glm::vec3 direction = glm::normalize( glm::vec3( farPoint ) - glm::vec3( nearPoint ) );
+    OutOrigin = Vector3( nearPoint.x, nearPoint.y, nearPoint.z );
+    OutDirection = Vector3( direction.x, direction.y, direction.z );
+    return true;
 }
 
 
@@ -612,6 +659,10 @@ void Camera::OnEditorInspect()
         changed |= ImGui::DragFloat( "##SkyStarBrightness", &ProceduralSky.StarBrightness, 0.01f, 0.f, 10.f, "%.2f", ImGuiSliderFlags_AlwaysClamp );
         CameraTooltip( "Stars and the Milky Way. They fade as the sky brightens." );
 
+        HavanaUtils::Label( "North Offset" );
+        changed |= ImGui::DragFloat( "##SkyNorthOffset", &ProceduralSky.NorthOffset, 1.f, -360.f, 360.f, "%.0f deg", ImGuiSliderFlags_AlwaysClamp );
+        CameraTooltip( "Degrees clockwise from +Z that north lies: turns the sun, the moon, the stars and the wind round the scene, to light it from the side a shot wants." );
+
         ImGui::SeparatorText( "Clouds" );
         HavanaUtils::Label( "Coverage" );
         changed |= ImGui::SliderFloat( "##SkyCloudCoverage", &ProceduralSky.CloudCoverage, 0.f, 1.f, "%.2f", ImGuiSliderFlags_AlwaysClamp );
@@ -639,10 +690,31 @@ void Camera::OnEditorInspect()
         CameraTooltip( "0 a plain layer; up to 1 its clouds heap up and cumulonimbus towers, most with anvils, stand up out of it far off toward the horizon." );
         HavanaUtils::Label( "Clearing" );
         changed |= ImGui::SliderFloat( "##SkyCloudClearing", &ProceduralSky.CloudClearing, 0.f, 1.f, "%.2f", ImGuiSliderFlags_AlwaysClamp );
-        CameraTooltip( "How much the cloud thins out round the camera: a gap in the layer to climb through." );
+        CameraTooltip( "How much the layer thins out round the camera: a gap in it to climb through. (The heaps have their own: Heap Clearing.)" );
         HavanaUtils::Label( "Clearing Radius" );
         changed |= ImGui::DragFloat( "##SkyCloudClearingRadius", &ProceduralSky.CloudClearingRadius, 10.f, 10.f, 20000.f, "%.0f m", ImGuiSliderFlags_AlwaysClamp );
         CameraTooltip( "Roughly how far from the camera the clearing reaches." );
+        HavanaUtils::Label( "Heaps" );
+        changed |= ImGui::SliderFloat( "##SkyCloudHeaps", &ProceduralSky.CloudHeaps, 0.f, 1.f, "%.2f", ImGuiSliderFlags_AlwaysClamp );
+        CameraTooltip( "Cumulus congestus: heaps a kilometre or three across standing up from the cloud base where the weather is thickest, near the camera as well as far off. They stand alone in a clear sky at Coverage 0." );
+        HavanaUtils::Label( "Heap Height" );
+        changed |= ImGui::DragFloat( "##SkyCloudHeapHeight", &ProceduralSky.CloudHeapHeight, 10.f, 200.f, 9000.f, "%.0f m", ImGuiSliderFlags_AlwaysClamp );
+        CameraTooltip( "From the cloud base to the tallest heap's top." );
+        HavanaUtils::Label( "Heap Clearing" );
+        changed |= ImGui::SliderFloat( "##SkyCloudHeapClearing", &ProceduralSky.CloudHeapClearing, 0.f, 1.f, "%.2f", ImGuiSliderFlags_AlwaysClamp );
+        CameraTooltip( "Keeps the heaps off the camera: none stands with any of it inside the clearing radius. Each is there whole or not at all, by where it stands, so none is cut through." );
+        HavanaUtils::Label( "High Cloud" );
+        changed |= ImGui::SliderFloat( "##SkyHighCloud", &ProceduralSky.HighCloud, 0.f, 1.f, "%.2f", ImGuiSliderFlags_AlwaysClamp );
+        CameraTooltip( "A thin deck high above: patches of cirrus streaks drawn out along the wind and ripples of altocumulus." );
+        HavanaUtils::Label( "High Cloud Altitude" );
+        changed |= ImGui::DragFloat( "##SkyHighCloudAltitude", &ProceduralSky.HighCloudAltitude, 10.f, 3000.f, 14000.f, "%.0f m", ImGuiSliderFlags_AlwaysClamp );
+        CameraTooltip( "Height of the high deck above the ground." );
+        HavanaUtils::Label( "Cloud Shadows" );
+        changed |= ImGui::Checkbox( "##SkyCloudShadows", &ProceduralSky.CloudShadows );
+        HavanaUtils::Label( "Cloud Quality" );
+        changed |= ImGui::SliderFloat( "##SkyCloudQuality", &ProceduralSky.CloudQuality, 0.25f, 4.f, "%.2f", ImGuiSliderFlags_AlwaysClamp );
+        CameraTooltip( "How finely the clouds are drawn (1 standard); the cloud pass costs about in proportion. Below 1 their picture has fewer pixels; above it more (the screen's own at 4), finer steps and more light samples. A hardware profile or quality preset caps it (MaxCloudQuality)." );
+        CameraTooltip( "The clouds shade the sun's light where their shadows fall: patches moving over the ground and shafts in the fog. Off, the sun dims over the whole scene at once when a cloud covers it as seen from the camera." );
         if( changed ) OnPropertyChanged( "ProceduralSky" );
     }
 }

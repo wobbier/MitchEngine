@@ -320,6 +320,7 @@ void BGFXRenderer::Create( const RendererCreationSettings& settings )
         u_eclipseSun = bgfx::createUniform( "u_eclipseSun", bgfx::UniformType::Vec4 );
         u_eclipseMoon = bgfx::createUniform( "u_eclipseMoon", bgfx::UniformType::Vec4 );
         u_eclipseParams = bgfx::createUniform( "u_eclipseParams", bgfx::UniformType::Vec4 );
+        u_cloudShadow = bgfx::createUniform( "u_cloudShadow", bgfx::UniformType::Vec4 );
         u_clusterParams = bgfx::createUniform( "u_clusterParams", bgfx::UniformType::Vec4 );
         u_clusterGrid = bgfx::createUniform( "u_clusterGrid", bgfx::UniformType::Vec4 );
         u_ambientSky = bgfx::createUniform( "u_ambientSky", bgfx::UniformType::Vec4 );
@@ -407,6 +408,11 @@ void BGFXRenderer::Create( const RendererCreationSettings& settings )
         s_froxelFog = bgfx::createUniform( "s_froxelFog", bgfx::UniformType::Sampler );
         m_environment = MakeUnique<Moonlight::EnvironmentLighting>();
         m_environment->Init();
+        if( m_dynamicSky )
+        {
+            // The sky's cloud shadow map lives in the BRDF table's spare channel.
+            m_dynamicSky->SetCloudShadowTarget( m_environment->GetBrdfLut(), Moonlight::EnvironmentLighting::kBrdfLutSize );
+        }
         Moonlight::SetDefaultTexture( Moonlight::DefaultTexture::BlackCube, m_environment->GetFallbackCube() );
 
         // Particles: a unit quad, a soft round default texture and the particle shader.
@@ -710,7 +716,7 @@ void BGFXRenderer::Destroy()
     m_splitMainBuffer = nullptr;
 
     const bgfx::UniformHandle uniforms[] = { s_texDiffuse, s_texNormal, s_texAlpha, s_texUI, s_time, u_wind, u_windParams, u_screenView,
-        u_lightParams, u_viewShading, u_eraParams, u_dirLightDirection, u_dirLightColor, u_eclipseSun, u_eclipseMoon, u_eclipseParams, u_clusterParams, u_clusterGrid, u_ambientSky, u_ambientGround,
+        u_lightParams, u_viewShading, u_eraParams, u_dirLightDirection, u_dirLightColor, u_eclipseSun, u_eclipseMoon, u_eclipseParams, u_cloudShadow, u_clusterParams, u_clusterGrid, u_ambientSky, u_ambientGround,
         s_lightData, s_clusterGrid, s_clusterIndices, s_texMetallicRoughness, s_texEmissive, s_texOcclusion, s_texMetallic, s_texRoughness,
         u_shadowMatrix, u_cascadeSplits, u_cascadeTexel, u_shadowParams, u_localShadowMatrix, u_spotShadowParams, u_pointShadowParams, u_shadowAlpha, u_portalClipPlane, u_drawParams, u_shadowUvOffset, s_shadowMap, s_spotShadowMap,
         s_envSpecular, s_envIrradiance, s_brdfLut, u_envParams, u_fogParams, u_fogColor, u_fogVolume, u_fogForward, u_froxelGrid, u_froxelDepth, u_froxelParams, s_froxelFog,
@@ -2374,6 +2380,7 @@ void BGFXRenderer::PrepareCameraLighting( Moonlight::CameraData& camera )
     if( m_dynamicSky )
     {
         OPTICK_EVENT( "Renderer::PrepareCameraSky" );
+        m_dynamicSky->SetMaxCloudQuality( FeatureCaps.MaxCloudQuality );
         m_dynamicSky->ApplySettings( camera.ProceduralSky, camera, camera.ProceduralSky.AnimationTime );
         if( camera.ClearType == Moonlight::ClearColorType::Procedural )
         {
@@ -2394,6 +2401,9 @@ void BGFXRenderer::PrepareCameraLighting( Moonlight::CameraData& camera )
     const Moonlight::DirectionalLighting directionals = Moonlight::ResolveDirectionalLighting( lights, skyLights );
     m_lighting.EclipseParams[1] = 0.f;
     if( useSky ) m_dynamicSky->GetEclipse().Uniforms( m_lighting.EclipseSun, m_lighting.EclipseMoon, m_lighting.EclipseParams );
+    // The sky's clouds shade its sun per receiver (Lighting.sh directionalCloudShadow).
+    m_lighting.CloudShadow[2] = 0.f;
+    if( useSky && m_environment ) m_dynamicSky->GetCloudShadow( m_lighting.CloudShadow );
     m_hasSunShadow = false;
     const bool shadowsOn = AreShadowsActive();
     for( size_t i = 0; i < directionals.Count; ++i )
@@ -3899,6 +3909,7 @@ void BGFXRenderer::BindLighting()
     bgfx::setUniform( u_eclipseSun, m_lighting.EclipseSun );
     bgfx::setUniform( u_eclipseMoon, m_lighting.EclipseMoon );
     bgfx::setUniform( u_eclipseParams, m_lighting.EclipseParams );
+    bgfx::setUniform( u_cloudShadow, m_lighting.CloudShadow );
     bgfx::setUniform( u_clusterParams, m_lighting.ClusterParams );
     bgfx::setUniform( u_clusterGrid, m_lighting.ClusterGrid );
     bgfx::setUniform( u_ambientSky, m_lighting.AmbientSky );
@@ -3934,6 +3945,10 @@ void BGFXRenderer::BindLighting()
     {
         bgfx::setTexture( 13, s_envSpecular, m_lighting.EnvSpecular );
         bgfx::setTexture( 14, s_envIrradiance, m_lighting.EnvIrradiance );
+    }
+    // (The BRDF table also carries the sun's cloud shadow map, read with or without a probe.)
+    if( m_environment && ( bgfx::isValid( m_lighting.EnvSpecular ) || m_lighting.CloudShadow[2] > 0.f ) )
+    {
         bgfx::setTexture( 15, s_brdfLut, m_environment->GetBrdfLut() );
     }
     if( bgfx::isValid( m_lighting.ClusterGridTexture ) )

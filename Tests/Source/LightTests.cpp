@@ -4,7 +4,9 @@
 #include "Engine/World.h"
 #include "Lighting/DirectionalLighting.h"
 #include "Graphics/DynamicSky.h"
+#include "Device/FrameBuffer.h"
 #include <cmath>
+#include <limits>
 
 TEST_CASE( "Directional lights: each camera resolves sky direction, radiance and authored shadows independently" )
 {
@@ -325,6 +327,138 @@ TEST_CASE( "Solar eclipse: a tilted lunar orbit avoids an eclipse every new moon
     eclipse.Moon = aligned.Moon;
     eclipse.MoonRadius = eclipse.SunRadius * 1.1f;
     CHECK( eclipse.Visibility( { 0.f, 0.f, 0.f } ) == 0.f );
+}
+
+TEST_CASE( "Procedural sky: the north offset turns the sun and the moon round the scene" )
+{
+    Moonlight::ProceduralSkySettings settings;
+    settings.Time = 8.f;
+    const auto plain = Moonlight::ComputeSkyCelestial( settings );
+    // Clockwise from +Z seen from above: what was north (+Z) lies east (+X) at 90 degrees.
+    settings.NorthOffset = 90.f;
+    const auto turned = Moonlight::ComputeSkyCelestial( settings );
+    CHECK( turned.Sun.y == doctest::Approx( plain.Sun.y ) );
+    CHECK( turned.Sun.x == doctest::Approx( plain.Sun.z ).epsilon( 0.001 ) );
+    CHECK( turned.Sun.z == doctest::Approx( -plain.Sun.x ).epsilon( 0.001 ) );
+    CHECK( turned.Moon.y == doctest::Approx( plain.Moon.y ) );
+    CHECK( turned.Moon.x == doctest::Approx( plain.Moon.z ).epsilon( 0.001 ) );
+    // The stars turn with them: the celestial pole stays as far up as the latitude puts it.
+    CHECK( turned.Equatorial[2].y == doctest::Approx( plain.Equatorial[2].y ) );
+    CHECK( turned.Equatorial[2].x == doctest::Approx( plain.Equatorial[2].z ).epsilon( 0.001 ) );
+    // A full turn is no turn.
+    settings.NorthOffset = 360.f;
+    const auto round = Moonlight::ComputeSkyCelestial( settings );
+    CHECK( round.Sun.x == doctest::Approx( plain.Sun.x ).epsilon( 0.001 ) );
+    CHECK( round.Sun.z == doctest::Approx( plain.Sun.z ).epsilon( 0.001 ) );
+}
+
+TEST_CASE( "Procedural sky: the cloud settings clamp to what the sky can draw" )
+{
+    Moonlight::ProceduralSkySettings settings;
+    CHECK( settings.CloudHeaps == 0.f );
+    CHECK( settings.HighCloud == 0.f );
+    CHECK( settings.CloudShadows );
+    CHECK( settings.CloudHeapClearing == 0.f );
+    settings.CloudHeapClearing = 4.f;
+    settings.CloudHeaps = 3.f;
+    settings.CloudHeapHeight = 50.f;
+    settings.HighCloud = -1.f;
+    settings.HighCloudAltitude = 100000.f;
+    settings.NorthOffset = 900.f;
+    CHECK( settings.GroundColor.x == doctest::Approx( 0.3f ) );
+    settings.GroundColor = Vector3( 2.f, -1.f, 0.5f );
+    settings.Clamp();
+    CHECK( settings.GroundColor.x == 1.f );
+    CHECK( settings.GroundColor.y == 0.f );
+    CHECK( settings.GroundColor.z == 0.5f );
+    CHECK( settings.CloudHeaps == 1.f );
+    CHECK( settings.CloudHeapClearing == 1.f );
+    CHECK( settings.CloudHeapHeight == 200.f );
+    CHECK( settings.HighCloud == 0.f );
+    CHECK( settings.HighCloudAltitude == 14000.f );
+    CHECK( settings.NorthOffset == 360.f );
+    // The cloud quality: the standard by default, between a quarter and four times it.
+    Moonlight::ProceduralSkySettings fine;
+    CHECK( fine.CloudQuality == 1.f );
+    fine.CloudQuality = 40.f;
+    fine.Clamp();
+    CHECK( fine.CloudQuality == 4.f );
+    fine.CloudQuality = 0.f;
+    fine.Clamp();
+    CHECK( fine.CloudQuality == 0.25f );
+}
+
+
+TEST_CASE( "Procedural sky: the cloud quality buys pixels in proportion, then finer steps and lighting" )
+{
+    using Moonlight::CloudLevels;
+    // The standard is what the clouds were drawn at before there was a setting.
+    const CloudLevels standard = CloudLevels::For( 1.f );
+    CHECK( standard.PictureScale == doctest::Approx( 0.5f ) );
+    CHECK( standard.Steps == 128.f );
+    CHECK( standard.StepLength == 1.f );
+    CHECK( standard.LightSteps == 5.f );
+    CHECK( standard.CarvedLightSteps == 2.f );
+    CHECK( standard.LightStepGrowth == doctest::Approx( 2.3f ) );
+    CHECK( standard.FineDistance == doctest::Approx( 6.f ) );
+
+    // Below it only the picture gets smaller: a quarter of the pixels at 0.25.
+    const CloudLevels least = CloudLevels::For( 0.25f );
+    CHECK( least.PictureScale == doctest::Approx( 0.25f ) );
+    CHECK( least.Steps == standard.Steps );
+    CHECK( least.LightSteps == standard.LightSteps );
+    CHECK( least.CarvedLightSteps == standard.CarvedLightSteps );
+
+    // The pixels go by the quality: twice them at 2, the screen's own at 4.
+    const CloudLevels twice = CloudLevels::For( 2.f );
+    CHECK( twice.PictureScale * twice.PictureScale == doctest::Approx( 2.f * standard.PictureScale * standard.PictureScale ) );
+    // All of the lighting is in by 2 (it is the cheap part).
+    CHECK( twice.LightSteps == 8.f );
+    CHECK( twice.CarvedLightSteps == 4.f );
+    CHECK( twice.LightStepGrowth == doctest::Approx( 1.8f ) );
+    const CloudLevels most = CloudLevels::For( 4.f );
+    CHECK( most.PictureScale == doctest::Approx( 1.f ) );
+    CHECK( most.Steps == 192.f );
+    CHECK( most.StepLength == doctest::Approx( 0.75f ) );
+    CHECK( most.LightSteps == twice.LightSteps );
+
+    // Never coarser for more quality, and anything out of range is the nearest end (or the
+    // standard, for a number that isn't one).
+    float scale = 0.f;
+    float steps = 0.f;
+    float length = 10.f;
+    for( float quality = 0.25f; quality <= 4.f; quality += 0.125f )
+    {
+        const CloudLevels levels = CloudLevels::For( quality );
+        CHECK( levels.PictureScale >= scale );
+        CHECK( levels.Steps >= steps );
+        CHECK( levels.StepLength <= length );
+        // (The shader's own ceilings: Clouds.sh CLOUD_MOST_STEPS, CLOUD_MOST_LIGHT_STEPS.)
+        CHECK( levels.Steps <= 256.f );
+        CHECK( levels.LightSteps <= 12.f );
+        CHECK( levels.CarvedLightSteps >= 1.f );
+        scale = levels.PictureScale;
+        steps = levels.Steps;
+        length = levels.StepLength;
+    }
+    CHECK( CloudLevels::For( 100.f ).PictureScale == doctest::Approx( 1.f ) );
+    CHECK( CloudLevels::For( -3.f ).PictureScale == doctest::Approx( 0.25f ) );
+    CHECK( CloudLevels::For( std::numeric_limits<float>::quiet_NaN() ).PictureScale == doctest::Approx( 0.5f ) );
+}
+
+
+TEST_CASE( "Procedural sky: the clouds' picture is a whole number of 2x2 blocks at any quality" )
+{
+    using Moonlight::FrameBuffer;
+    CHECK( FrameBuffer::CloudTargetSize( 1920, 0.5f ) == 960 );
+    CHECK( FrameBuffer::CloudTargetSize( 1920, 1.f ) == 1920 );
+    CHECK( FrameBuffer::CloudTargetSize( 5120, 0.25f ) == 1280 );
+    // Rounded to an even size, never larger than the buffer nor smaller than one block.
+    CHECK( FrameBuffer::CloudTargetSize( 1921, 0.5f ) % 2 == 0 );
+    CHECK( FrameBuffer::CloudTargetSize( 1080, 0.7071f ) % 2 == 0 );
+    CHECK( FrameBuffer::CloudTargetSize( 1080, 4.f ) == 1080 );
+    CHECK( FrameBuffer::CloudTargetSize( 1, 0.5f ) == 2 );
+    CHECK( FrameBuffer::CloudTargetSize( 1000, 0.f ) >= 2 );
 }
 
 TEST_CASE( "Light: extended emitter properties round-trip through component serialization" )

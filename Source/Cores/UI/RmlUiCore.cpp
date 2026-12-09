@@ -3,7 +3,13 @@
 
 #include "CLog.h"
 #include "Components/Camera.h"
+#include "Components/Graphics/Mesh.h"
+#include "Components/Transform.h"
 #include "Components/UI/UIDocument.h"
+#include "Components/UI/UISurface.h"
+#include "ECS/Entity.h"
+#include "Graphics/Material.h"
+#include "Graphics/Texture.h"
 #include "Core/UpdateContext.h"
 #include "Engine/Engine.h"
 #include "Engine/Input.h"
@@ -27,6 +33,8 @@
 #include "Engine/Localization.h"
 #include <RmlUi/Core.h>
 #include <algorithm>
+#include <cmath>
+#include <limits>
 #include <chrono>
 #include <cstdio>
 #include <Profiling/FrameStats.h>
@@ -232,8 +240,14 @@ void RmlUiCore::ReleaseRml()
     {
         overlay.Document = nullptr;
     }
+    for( std::unique_ptr<Surface>& surface : m_surfaces )
+    {
+        ReleaseSurface( *surface );
+    }
+    m_surfaces.clear();
     if( m_context != nullptr )
     {
+        m_models->Forget( m_context );
         Rml::RemoveContext( m_contextName );
         m_context = nullptr;
     }
@@ -530,19 +544,20 @@ void RmlUiCore::CloseOverlays()
 }
 
 
-void RmlUiCore::LoadDocument( UIDocument& InDocument )
+void RmlUiCore::LoadDocument( UIDocument& InDocument, Rml::Context* InContext )
 {
-    if( InDocument.m_document != nullptr || !InDocument.DocumentPath.Exists )
+    if( InDocument.m_document != nullptr || !InDocument.DocumentPath.Exists || InContext == nullptr )
     {
         return;
     }
-    Rml::ElementDocument* document = m_context->LoadDocument( InDocument.DocumentPath.GetLocalPathString() );
+    Rml::ElementDocument* document = InContext->LoadDocument( InDocument.DocumentPath.GetLocalPathString() );
     if( document == nullptr )
     {
         YIKES( "[UI] Failed to load document: " + InDocument.DocumentPath.GetLocalPathString() );
         return;
     }
     InDocument.m_document = document;
+    InDocument.m_context = InContext;
     m_warmTextPending = true;
     // Sort order stacks documents without touching their stylesheets.
     document->SetProperty( "z-index", std::to_string( InDocument.SortOrder ) );
@@ -563,12 +578,37 @@ void RmlUiCore::CloseDocument( UIDocument& InDocument )
         static_cast<Rml::ElementDocument*>( InDocument.m_document )->Close();
         InDocument.m_document = nullptr;
     }
+    InDocument.m_context = nullptr;
 }
 
 
 bool RmlUiCore::WantsMouse() const
 {
-    return m_context != nullptr && !m_uiHidden && m_context->IsMouseInteracting();
+    if( m_uiHidden )
+    {
+        return false;
+    }
+    return m_mouseOnSurface || ( m_context != nullptr && m_context->IsMouseInteracting() );
+}
+
+
+Rml::Context* RmlUiCore::GetInputContext() const
+{
+    const Surface* latest = nullptr;
+    for( const std::unique_ptr<Surface>& surface : m_surfaces )
+    {
+        if( surface->Interactive && surface->Context != nullptr && ( latest == nullptr || surface->ShownOrder > latest->ShownOrder ) )
+        {
+            latest = surface.get();
+        }
+    }
+    return latest != nullptr ? latest->Context : m_context;
+}
+
+
+int RmlUiCore::GetShownSurfaceCount() const
+{
+    return static_cast<int>( m_surfaces.size() );
 }
 
 
@@ -579,23 +619,29 @@ void RmlUiCore::SetUIHidden( bool InHidden )
         return;
     }
     m_uiHidden = InHidden;
-    if( InHidden && m_context != nullptr )
+    if( InHidden )
     {
         // Nothing stays pressed or hovered under the hidden UI.
         for( int index = 0; index < 3; ++index )
         {
-            if( m_mouseWasDown[index] )
+            if( m_mouseWasDown[index] && m_mouseDownContext[index] != nullptr )
             {
-                m_context->ProcessMouseButtonUp( index, 0 );
-                m_mouseWasDown[index] = false;
+                m_mouseDownContext[index]->ProcessMouseButtonUp( index, 0 );
             }
+            m_mouseWasDown[index] = false;
+            m_mouseDownContext[index] = nullptr;
         }
-        m_context->ProcessMouseLeave();
+        for( Rml::Context* context : GetContexts() )
+        {
+            context->ProcessMouseLeave();
+        }
+        m_mouseContext = nullptr;
+        m_mouseOnSurface = false;
     }
 }
 
 
-void RmlUiCore::ProcessInput()
+void RmlUiCore::ProcessInput( Camera& InCamera )
 {
     Input& gameInput = GetEngine().GetInput();
 
@@ -649,30 +695,91 @@ void RmlUiCore::ProcessInput()
     const bool fireMouse = true;
 #endif
 
-    if( fireMouse )
+    // The pointer's context: an interactive surface's page under the cursor (the nearest, by a
+    // ray from the camera through it), else the screen's documents.
+    Rml::Context* mouseContext = m_context;
+    Vector2 contextPosition = mousePosition;
+    bool onSurface = false;
+    if( fireMouse && !m_surfaces.empty() )
     {
-        m_context->ProcessMouseMove( static_cast<int>( mousePosition.x ), static_cast<int>( mousePosition.y ), modifiers );
-        const MouseButton buttons[3] = { MouseButton::Left, MouseButton::Right, MouseButton::Middle };
-        for( int index = 0; index < 3; ++index )
+        Vector3 origin;
+        Vector3 direction;
+        if( InCamera.ScreenToRay( mousePosition, origin, direction ) )
         {
-            const bool down = gameInput.IsMouseButtonDown( buttons[index] ) && !held;
-            if( down && !m_mouseWasDown[index] )
+            float nearest = std::numeric_limits<float>::max();
+            for( std::unique_ptr<Surface>& surface : m_surfaces )
             {
-                m_context->ProcessMouseButtonDown( index, modifiers );
+                Entity* entity = GameWorld != nullptr ? GameWorld->GetEntity( surface->Owner ).Get() : nullptr;
+                if( !surface->Interactive || surface->Context == nullptr || entity == nullptr || !entity->HasComponent<Transform>() )
+                {
+                    continue;
+                }
+                Vector2 tiling( 1.f, 1.f );
+                Vector2 offset( 0.f, 0.f );
+                if( surface->Material )
+                {
+                    tiling = surface->Material->Tiling;
+                    offset = surface->Material->Offset;
+                }
+                Vector2 pixel;
+                float distance = 0.f;
+                const UISurface& component = entity->GetComponent<UISurface>();
+                if( UISurface::RayToPixel( entity->GetComponent<Transform>().GetLocalToWorldMatrix(), component.Face, tiling, offset, surface->Size,
+                        origin, direction, pixel, &distance ) && distance < nearest )
+                {
+                    nearest = distance;
+                    mouseContext = surface->Context;
+                    contextPosition = pixel;
+                    onSurface = true;
+                }
             }
-            else if( !down && m_mouseWasDown[index] )
-            {
-                m_context->ProcessMouseButtonUp( index, modifiers );
-            }
-            m_mouseWasDown[index] = down;
         }
+    }
+    if( !fireMouse )
+    {
+        mouseContext = nullptr;
+    }
+    // The context the pointer left forgets its hover.
+    if( m_mouseContext != nullptr && m_mouseContext != mouseContext )
+    {
+        m_mouseContext->ProcessMouseLeave();
+    }
+    m_mouseContext = mouseContext;
+    m_mouseOnSurface = onSurface;
+
+    if( mouseContext != nullptr )
+    {
+        mouseContext->ProcessMouseMove( static_cast<int>( contextPosition.x ), static_cast<int>( contextPosition.y ), modifiers );
         const Vector2 scroll = gameInput.GetMouseScrollDelta();
         if( scroll.y != 0.f )
         {
-            m_context->ProcessMouseWheel( Rml::Vector2f( 0.f, -scroll.y ), modifiers );
+            mouseContext->ProcessMouseWheel( Rml::Vector2f( 0.f, -scroll.y ), modifiers );
         }
     }
+    // A press goes where the pointer is; its release goes where the press went, so a drag or a
+    // click that slides off a surface still ends.
+    const MouseButton buttons[3] = { MouseButton::Left, MouseButton::Right, MouseButton::Middle };
+    for( int index = 0; index < 3; ++index )
+    {
+        const bool down = fireMouse && gameInput.IsMouseButtonDown( buttons[index] ) && !held;
+        if( down && !m_mouseWasDown[index] && mouseContext != nullptr )
+        {
+            mouseContext->ProcessMouseButtonDown( index, modifiers );
+            m_mouseDownContext[index] = mouseContext;
+        }
+        else if( !down && m_mouseWasDown[index] )
+        {
+            if( m_mouseDownContext[index] != nullptr )
+            {
+                m_mouseDownContext[index]->ProcessMouseButtonUp( index, modifiers );
+            }
+            m_mouseDownContext[index] = nullptr;
+        }
+        m_mouseWasDown[index] = down && m_mouseDownContext[index] != nullptr;
+    }
 
+    // Keys go to the latest shown interactive surface while one is up.
+    Rml::Context* keyContext = GetInputContext();
     for( const KeyPressEvent& keyEvent : gameInput.m_keyEventsThisFrame )
     {
         if( held && keyEvent.State != KeyState::Released )
@@ -682,7 +789,7 @@ void RmlUiCore::ProcessInput()
         const Rml::Input::KeyIdentifier key = RmlInput::ToKeyIdentifier( keyEvent.Key );
         if( keyEvent.State == KeyState::Released )
         {
-            m_context->ProcessKeyUp( key, modifiers );
+            keyContext->ProcessKeyUp( key, modifiers );
             continue;
         }
 #if !USING( ME_RETAIL )
@@ -692,13 +799,13 @@ void RmlUiCore::ProcessInput()
             continue;
         }
 #endif
-        m_context->ProcessKeyDown( key, modifiers );
+        keyContext->ProcessKeyDown( key, modifiers );
         if( keyEvent.State == KeyState::Pressed && !ctrlDown && !altDown )
         {
             // Synthesized text until real SDL_TEXTINPUT routing (UI-4).
             if( const char character = RmlInput::ToCharacter( keyEvent.Key, shiftDown ) )
             {
-                m_context->ProcessTextInput( character );
+                keyContext->ProcessTextInput( character );
             }
         }
     }
@@ -762,7 +869,7 @@ void RmlUiCore::HotReload()
             if( document.m_document != nullptr && ResourceCache::CacheKey( document.DocumentPath ) == changedKey )
             {
                 CloseDocument( document );
-                LoadDocument( document );
+                LoadDocument( document, ContextFor( entity ) );
                 ++reloadedDocuments;
             }
         }
@@ -871,33 +978,64 @@ std::string RmlUiCore::ModelLastEventArgs( const std::string& InModel ) const
 
 void RmlUiCore::SyncModels()
 {
-    const bool materialized = m_models->Sync( *m_context );
+    // Every context at once: a value changed this frame is dirtied in each of them.
+    std::vector<RmlScriptModels::Materialized> materialized;
+    m_models->Sync( GetContexts(), &materialized );
 
-    if( materialized )
+    // Documents resolve their data bindings at load: anything already loaded that predates the
+    // model (play started after the scene loaded) reloads once to see it. Only the documents
+    // that use what was new, in the context it was new in: a page opening its own model (a
+    // surface's store, a HUD starting) doesn't rebuild the rest of the screen.
+    const bool everything = m_modelsMaterialized;
+    m_modelsMaterialized = false;
+    if( everything || !materialized.empty() )
     {
-        // Documents resolve their data bindings at load: anything already on screen that
-        // predates the model (play started after the scene loaded) reloads once to see it.
-        m_modelsMaterialized = true;
-    }
-    if( m_modelsMaterialized )
-    {
-        m_modelsMaterialized = false;
+        const auto reloads = [&]( Rml::ElementDocument* InDocument ) {
+            if( everything )
+            {
+                return true;
+            }
+            for( const RmlScriptModels::Materialized& item : materialized )
+            {
+                if( item.Context != InDocument->GetContext() )
+                {
+                    continue;
+                }
+                const Rml::String selector = "[data-model=" + item.Model + "]";
+                if( InDocument->GetAttribute<Rml::String>( "data-model", "" ) == item.Model || InDocument->QuerySelector( selector ) != nullptr )
+                {
+                    return true;
+                }
+            }
+            return false;
+        };
         int reloaded = 0;
         for( Entity& entity : GetEntities() )
         {
             UIDocument& document = entity.GetComponent<UIDocument>();
-            if( document.m_document != nullptr )
+            if( document.m_document != nullptr && reloads( static_cast<Rml::ElementDocument*>( document.m_document ) ) )
             {
                 CloseDocument( document );
-                LoadDocument( document );
+                LoadDocument( document, ContextFor( entity ) );
                 ++reloaded;
             }
         }
+        bool overlaysReload = false;
         for( const Overlay& overlay : m_overlays )
         {
-            reloaded += overlay.Document != nullptr ? 1 : 0;
+            if( overlay.Document != nullptr && reloads( overlay.Document ) )
+            {
+                overlaysReload = true;
+            }
         }
-        CloseOverlays();
+        if( overlaysReload )
+        {
+            for( const Overlay& overlay : m_overlays )
+            {
+                reloaded += overlay.Document != nullptr ? 1 : 0;
+            }
+            CloseOverlays();
+        }
         if( reloaded > 0 )
         {
             INFO( "UI", "UI: rebound " + std::to_string( reloaded ) + " document(s) to script models" );
@@ -926,11 +1064,11 @@ void RmlUiCore::SetAntialiasing( int InSamples )
 void RmlUiCore::SetHighContrast( bool InHighContrast )
 {
     m_highContrast = InHighContrast;
-    if( m_context != nullptr )
+    for( Rml::Context* context : GetContexts() )
     {
-        for( int i = 0; i < m_context->GetNumDocuments(); ++i )
+        for( int i = 0; i < context->GetNumDocuments(); ++i )
         {
-            m_context->GetDocument( i )->SetClass( "high-contrast", m_highContrast );
+            context->GetDocument( i )->SetClass( "high-contrast", m_highContrast );
         }
     }
 }
@@ -942,6 +1080,10 @@ void RmlUiCore::SetTextScale( float InScale )
     if( m_context != nullptr )
     {
         m_context->SetDensityIndependentPixelRatio( m_textScale );
+    }
+    for( std::unique_ptr<Surface>& surface : m_surfaces )
+    {
+        surface->Context->SetDensityIndependentPixelRatio( m_textScale * surface->DpRatio );
     }
     INFO( "UI", "UI: text scale " + std::to_string( m_textScale ) );
 }
@@ -971,7 +1113,12 @@ int RmlUiCore::WarmText( const std::string& InCharacters )
     const int before = s_renderInterface.GetGeneratedTextureCount();
     const uint64_t bytesBefore = s_renderInterface.GetGeneratedTextureBytes();
     const auto started = std::chrono::steady_clock::now();
-    const RmlTextWarmup::Result result = RmlTextWarmup::Warm( *m_context, m_warmCharacters );
+    // The font engine's textures are shared, but each context's documents name their own sizes.
+    RmlTextWarmup::Result result;
+    for( Rml::Context* context : GetContexts() )
+    {
+        result.Styles += RmlTextWarmup::Warm( *context, m_warmCharacters ).Styles;
+    }
     const int generated = s_renderInterface.GetGeneratedTextureCount() - before;
     if( generated > 0 )
     {
@@ -997,7 +1144,8 @@ void RmlUiCore::SetLanguage( const std::string& InCode )
 
 void RmlUiCore::InjectUiKey( int InKeyIdentifier, int InModifiers )
 {
-    if( m_context == nullptr )
+    Rml::Context* context = GetInputContext();
+    if( context == nullptr )
     {
         return;
     }
@@ -1007,12 +1155,12 @@ void RmlUiCore::InjectUiKey( int InKeyIdentifier, int InModifiers )
     if( navigates && InModifiers == 0 )
     {
         // Arrow keys do nothing with no focus to move from: land it first.
-        Rml::Element* focus = m_context->GetFocusElement();
+        Rml::Element* focus = context->GetFocusElement();
         // Nothing focused covers the leftovers too: when the focused element is hidden or
         // removed (a panel swapped by data-if), the focus falls back to a container.
         const bool focusUsable = focus != nullptr && focus != focus->GetOwnerDocument() && focus->IsVisible( true )
             && focus->GetComputedValues().tab_index() == Rml::Style::TabIndex::Auto;
-        if( !focusUsable && FocusFirstElement() )
+        if( !focusUsable && FocusFirstElement( *context ) )
         {
             return;
         }
@@ -1022,7 +1170,7 @@ void RmlUiCore::InjectUiKey( int InKeyIdentifier, int InModifiers )
     // document moves the focus from the field by its nav property as it would for any element.
     if( InModifiers == 0 && ( InKeyIdentifier == Rml::Input::KI_UP || InKeyIdentifier == Rml::Input::KI_DOWN ) )
     {
-        Rml::Element* focus = m_context->GetFocusElement();
+        Rml::Element* focus = context->GetFocusElement();
         if( focus != nullptr && focus->GetTagName() == "input" && focus->GetParentNode() != nullptr )
         {
             const Rml::String type = focus->GetAttribute<Rml::String>( "type", "text" );
@@ -1035,18 +1183,18 @@ void RmlUiCore::InjectUiKey( int InKeyIdentifier, int InModifiers )
             }
         }
     }
-    m_context->ProcessKeyDown( static_cast<Rml::Input::KeyIdentifier>( InKeyIdentifier ), InModifiers );
-    m_context->ProcessKeyUp( static_cast<Rml::Input::KeyIdentifier>( InKeyIdentifier ), InModifiers );
+    context->ProcessKeyDown( static_cast<Rml::Input::KeyIdentifier>( InKeyIdentifier ), InModifiers );
+    context->ProcessKeyUp( static_cast<Rml::Input::KeyIdentifier>( InKeyIdentifier ), InModifiers );
 }
 
 
-bool RmlUiCore::FocusFirstElement()
+bool RmlUiCore::FocusFirstElement( Rml::Context& InContext )
 {
     // The topmost shown document that has something to focus; within it an autofocus element
     // wins, else the first in document order.
-    for( int i = m_context->GetNumDocuments() - 1; i >= 0; --i )
+    for( int i = InContext.GetNumDocuments() - 1; i >= 0; --i )
     {
-        Rml::ElementDocument* document = m_context->GetDocument( i );
+        Rml::ElementDocument* document = InContext.GetDocument( i );
         if( document == nullptr || !document->IsVisible() )
         {
             continue;
@@ -1124,6 +1272,15 @@ void RmlUiCore::OnEntityRemoved( Entity& InEntity )
 {
 #if USING( ME_RMLUI )
     CloseDocument( InEntity.GetComponent<UIDocument>() );
+    for( auto it = m_surfaces.begin(); it != m_surfaces.end(); ++it )
+    {
+        if( ( *it )->Owner == InEntity.GetId() )
+        {
+            ReleaseSurface( **it );
+            m_surfaces.erase( it );
+            break;
+        }
+    }
 #endif
 }
 
@@ -1150,6 +1307,12 @@ void RmlUiCore::Update( const UpdateContext& inUpdateContext )
     s_systemInterface.AdvanceTime( inUpdateContext.GetUnscaledDeltaTime() );
     EnsureContext( outputSize );
     {
+        // Surfaces whose pages were just shown get their contexts before the models bind, so
+        // their documents load with the models in place; hidden ones are freed.
+        OPTICK_EVENT( "RmlUi::Surfaces", Optick::Category::UI );
+        UpdateSurfaces();
+    }
+    {
         OPTICK_EVENT( "RmlUi::HotReload", Optick::Category::UI );
         ME_STAT_SCOPE( "UI Hot Reload" );
         HotReload();
@@ -1168,7 +1331,14 @@ void RmlUiCore::Update( const UpdateContext& inUpdateContext )
     for( Entity& entity : GetEntities() )
     {
         UIDocument& document = entity.GetComponent<UIDocument>();
-        LoadDocument( document );
+        // A document loaded where it no longer belongs (a UISurface added or removed in the
+        // editor, a hidden surface's) closes first.
+        Rml::Context* context = ContextFor( entity );
+        if( document.m_document != nullptr && document.m_context != context )
+        {
+            CloseDocument( document );
+        }
+        LoadDocument( document, context );
         if( document.m_document != nullptr )
         {
             Rml::ElementDocument* loaded = static_cast<Rml::ElementDocument*>( document.m_document );
@@ -1177,7 +1347,7 @@ void RmlUiCore::Update( const UpdateContext& inUpdateContext )
                 OPTICK_EVENT( "RmlUi::ShowDocument", Optick::Category::UI );
                 document.Visible ? loaded->Show() : loaded->Hide();
             }
-            anyVisible |= document.Visible;
+            anyVisible |= document.Visible && context == m_context;
         }
     }
 
@@ -1218,13 +1388,13 @@ void RmlUiCore::Update( const UpdateContext& inUpdateContext )
         }
     }
 
-    if( anyVisible )
+    if( anyVisible || !m_surfaces.empty() )
     {
         OPTICK_EVENT( "RmlUi::Input", Optick::Category::UI );
         ME_STAT_SCOPE( "UI Input" );
         if( !m_uiHidden )
         {
-            ProcessInput();
+            ProcessInput( *mainCamera );
         }
         ApplyRequestedCursor();
     }
@@ -1233,7 +1403,10 @@ void RmlUiCore::Update( const UpdateContext& inUpdateContext )
         // RmlUi's own update: data bindings, styles, layout, animations, events.
         OPTICK_EVENT( "Rml::Context::Update", Optick::Category::UI );
         ME_STAT_SCOPE( "UI Context Update" );
-        m_context->Update();
+        for( Rml::Context* context : GetContexts() )
+        {
+            context->Update();
+        }
     }
     if( m_warmTextPending )
     {
@@ -1265,5 +1438,288 @@ void RmlUiCore::Update( const UpdateContext& inUpdateContext )
     {
         cameraData->RmlTexture = BGFX_INVALID_HANDLE;
     }
+    if( !m_surfaces.empty() )
+    {
+        // In-world pages: drawn into their own targets, shown by their meshes' materials (Alt+Z
+        // leaves them up: they are part of the scene).
+        OPTICK_EVENT( "RmlUi::RenderSurfaces", Optick::Category::UI );
+        ME_STAT_SCOPE( "UI Surface Render" );
+        RenderSurfaces();
+    }
 #endif
 }
+
+
+#if USING( ME_RMLUI )
+// --- In-world surfaces (UISurface) ---------------------------------------------------------------
+
+RmlUiCore::Surface* RmlUiCore::FindSurface( const EntityID& InOwner ) const
+{
+    for( const std::unique_ptr<Surface>& surface : m_surfaces )
+    {
+        if( surface->Owner == InOwner )
+        {
+            return surface.get();
+        }
+    }
+    return nullptr;
+}
+
+
+Rml::Context* RmlUiCore::ContextFor( Entity& InEntity ) const
+{
+    if( !InEntity.HasComponent<UISurface>() )
+    {
+        return m_context;
+    }
+    const Surface* surface = FindSurface( InEntity.GetId() );
+    return surface != nullptr ? surface->Context : nullptr;
+}
+
+
+std::vector<Rml::Context*> RmlUiCore::GetContexts() const
+{
+    std::vector<Rml::Context*> contexts;
+    if( m_context != nullptr )
+    {
+        contexts.push_back( m_context );
+    }
+    for( const std::unique_ptr<Surface>& surface : m_surfaces )
+    {
+        if( surface->Context != nullptr )
+        {
+            contexts.push_back( surface->Context );
+        }
+    }
+    return contexts;
+}
+
+
+void RmlUiCore::UpdateSurfaces()
+{
+    for( std::unique_ptr<Surface>& surface : m_surfaces )
+    {
+        surface->Seen = false;
+    }
+    for( Entity& entity : GetEntities() )
+    {
+        if( !entity.HasComponent<UISurface>() )
+        {
+            continue;
+        }
+        UIDocument& document = entity.GetComponent<UIDocument>();
+        UISurface& component = entity.GetComponent<UISurface>();
+        // Only a shown page has a context: hiding it frees the context, its target and the
+        // document, and gives the mesh its own textures back.
+        if( !document.Visible || !document.DocumentPath.Exists )
+        {
+            continue;
+        }
+        Surface* surface = FindSurface( entity.GetId() );
+        if( surface == nullptr )
+        {
+            if( static_cast<int>( m_surfaces.size() ) >= Moonlight::RenderView::RmlSurfaceCount )
+            {
+                if( !m_surfaceLimitWarned )
+                {
+                    m_surfaceLimitWarned = true;
+                    YIKES( "[UI] More than " + std::to_string( Moonlight::RenderView::RmlSurfaceCount ) + " UI surfaces shown at once; '" + entity.GetName() + "' waits for one to hide" );
+                }
+                continue;
+            }
+            auto created = std::make_unique<Surface>();
+            created->Owner = entity.GetId();
+            created->ContextName = "surface" + std::to_string( s_contextCounter++ );
+            created->Size = Vector2( std::clamp( std::round( component.Resolution.x ), 16.f, 4096.f ), std::clamp( std::round( component.Resolution.y ), 16.f, 4096.f ) );
+            created->Context = Rml::CreateContext( created->ContextName, Rml::Vector2i( static_cast<int>( created->Size.x ), static_cast<int>( created->Size.y ) ) );
+            if( created->Context == nullptr )
+            {
+                YIKES( "[UI] Failed to make a UI surface context for '" + entity.GetName() + "'" );
+                continue;
+            }
+            created->DpRatio = component.DpRatio;
+            created->Context->SetDensityIndependentPixelRatio( m_textScale * created->DpRatio );
+            created->ShownOrder = ++m_surfaceShowCounter;
+            surface = created.get();
+            m_surfaces.push_back( std::move( created ) );
+            INFO( "UI", "UI: surface up on '" + entity.GetName() + "' (" + document.DocumentPath.GetLocalPathString() + ")" );
+        }
+        surface->Seen = true;
+        surface->Interactive = component.Interactive;
+        // The inspector's edits apply live.
+        const Vector2 size( std::clamp( std::round( component.Resolution.x ), 16.f, 4096.f ), std::clamp( std::round( component.Resolution.y ), 16.f, 4096.f ) );
+        if( size != surface->Size )
+        {
+            surface->Size = size;
+            surface->Context->SetDimensions( Rml::Vector2i( static_cast<int>( size.x ), static_cast<int>( size.y ) ) );
+        }
+        if( component.DpRatio != surface->DpRatio )
+        {
+            surface->DpRatio = component.DpRatio;
+            surface->Context->SetDensityIndependentPixelRatio( m_textScale * surface->DpRatio );
+        }
+    }
+    // Hidden pages, removed surfaces and entities gone from this world.
+    for( auto it = m_surfaces.begin(); it != m_surfaces.end(); )
+    {
+        if( ( *it )->Seen )
+        {
+            ++it;
+            continue;
+        }
+        Entity* entity = GameWorld != nullptr ? GameWorld->GetEntity( ( *it )->Owner ).Get() : nullptr;
+        if( entity != nullptr && entity->HasComponent<UIDocument>() )
+        {
+            CloseDocument( entity->GetComponent<UIDocument>() );
+        }
+        INFO( "UI", "UI: surface down" + ( entity != nullptr ? " on '" + entity->GetName() + "'" : std::string() ) );
+        ReleaseSurface( **it );
+        it = m_surfaces.erase( it );
+    }
+    for( Entity& entity : GetEntities() )
+    {
+        if( entity.HasComponent<UISurface>() )
+        {
+            entity.GetComponent<UISurface>().m_showing = FindSurface( entity.GetId() ) != nullptr;
+        }
+    }
+}
+
+
+void RmlUiCore::ReleaseSurface( Surface& InSurface )
+{
+    RestoreSurfaceMaterial( InSurface );
+    for( int index = 0; index < 3; ++index )
+    {
+        if( m_mouseDownContext[index] == InSurface.Context )
+        {
+            m_mouseDownContext[index] = nullptr;
+            m_mouseWasDown[index] = false;
+        }
+    }
+    if( m_mouseContext == InSurface.Context )
+    {
+        m_mouseContext = nullptr;
+        m_mouseOnSurface = false;
+    }
+    if( InSurface.Texture )
+    {
+        InSurface.Texture->SetExternalHandle( BGFX_INVALID_HANDLE, 0, 0 );
+        InSurface.Texture = nullptr;
+    }
+    if( bgfx::isValid( InSurface.FrameBuffer ) )
+    {
+        bgfx::destroy( InSurface.FrameBuffer );
+        InSurface.FrameBuffer = BGFX_INVALID_HANDLE;
+        InSurface.ColorTexture = BGFX_INVALID_HANDLE;
+    }
+    if( InSurface.Context != nullptr )
+    {
+        m_models->Forget( InSurface.Context );
+        Rml::RemoveContext( InSurface.ContextName );
+        InSurface.Context = nullptr;
+    }
+}
+
+
+void RmlUiCore::EnsureSurfaceTarget( Surface& InSurface )
+{
+    const uint16_t width = static_cast<uint16_t>( InSurface.Size.x );
+    const uint16_t height = static_cast<uint16_t>( InSurface.Size.y );
+    if( bgfx::isValid( InSurface.FrameBuffer ) && InSurface.TargetWidth == width && InSurface.TargetHeight == height && InSurface.TargetRequest == m_antialiasing )
+    {
+        return;
+    }
+    if( bgfx::isValid( InSurface.FrameBuffer ) )
+    {
+        bgfx::destroy( InSurface.FrameBuffer );
+    }
+    // As the screen's target (EnsureRenderTarget), with the player's UI multisampling.
+    const bgfx::TextureFormat::Enum stencilFormat = GetStencilFormat();
+    const uint64_t targetFlag = GetTargetFlag( GetSupportedSamples( m_antialiasing, stencilFormat ) );
+    bgfx::TextureHandle attachments[2];
+    attachments[0] = bgfx::createTexture2D( width, height, false, 1, bgfx::TextureFormat::RGBA8, targetFlag | BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP );
+    attachments[1] = bgfx::createTexture2D( width, height, false, 1, stencilFormat, targetFlag | BGFX_TEXTURE_RT_WRITE_ONLY );
+    InSurface.FrameBuffer = bgfx::createFrameBuffer( 2, attachments, true );
+    InSurface.ColorTexture = attachments[0];
+    InSurface.TargetWidth = width;
+    InSurface.TargetHeight = height;
+    InSurface.TargetRequest = m_antialiasing;
+    if( InSurface.Texture )
+    {
+        InSurface.Texture->SetExternalHandle( InSurface.ColorTexture, width, height );
+    }
+    else
+    {
+        InSurface.Texture = Moonlight::Texture::CreateExternal( InSurface.ContextName, InSurface.ColorTexture, width, height );
+    }
+}
+
+
+void RmlUiCore::RenderSurfaces()
+{
+    // A target sampled by a mesh is read with the image's convention: where the backend's
+    // targets start at the bottom, the page draws flipped so it shows the right way up.
+    const bool flip = bgfx::getCaps()->originBottomLeft;
+    bgfx::ViewId view = Moonlight::RenderView::RmlSurfaceFirst;
+    for( std::unique_ptr<Surface>& surface : m_surfaces )
+    {
+        Entity* entity = GameWorld != nullptr ? GameWorld->GetEntity( surface->Owner ).Get() : nullptr;
+        if( entity == nullptr || !entity->HasComponent<UISurface>() || surface->Context == nullptr )
+        {
+            continue;
+        }
+        UISurface& component = entity->GetComponent<UISurface>();
+        EnsureSurfaceTarget( *surface );
+        const auto channel = []( float InValue ) { return static_cast<uint32_t>( std::clamp( InValue, 0.f, 1.f ) * 255.f + 0.5f ); };
+        const uint32_t clear = ( channel( component.ClearColor.x ) << 24 ) | ( channel( component.ClearColor.y ) << 16 ) | ( channel( component.ClearColor.z ) << 8 ) | 0xffu;
+        s_renderInterface.BeginFrame( view++, surface->TargetWidth, surface->TargetHeight, surface->FrameBuffer, clear, flip );
+        surface->Context->Render();
+        ApplySurfaceMaterial( *surface, *entity, component );
+    }
+}
+
+
+void RmlUiCore::ApplySurfaceMaterial( Surface& InSurface, Entity& InEntity, UISurface& InComponent )
+{
+    std::shared_ptr<Moonlight::Material> material;
+    if( InEntity.HasComponent<Mesh>() )
+    {
+        material = InEntity.GetComponent<Mesh>().MeshMaterial;
+    }
+    // Another material, or other slots: put the old ones back first.
+    if( material != InSurface.Material || InComponent.ShowOnDiffuse != InSurface.OnDiffuse || InComponent.ShowOnEmissive != InSurface.OnEmissive )
+    {
+        RestoreSurfaceMaterial( InSurface );
+    }
+    if( !material || !InSurface.Texture )
+    {
+        return;
+    }
+    InSurface.Material = material;
+    InSurface.OnDiffuse = InComponent.ShowOnDiffuse;
+    InSurface.OnEmissive = InComponent.ShowOnEmissive;
+    // CoverTexture keeps what the material saves; covering again is a no-op.
+    if( InSurface.OnDiffuse )
+    {
+        material->CoverTexture( Moonlight::TextureType::Diffuse, InSurface.Texture );
+    }
+    if( InSurface.OnEmissive )
+    {
+        material->CoverTexture( Moonlight::TextureType::Emissive, InSurface.Texture );
+    }
+}
+
+
+void RmlUiCore::RestoreSurfaceMaterial( Surface& InSurface )
+{
+    if( InSurface.Material )
+    {
+        InSurface.Material->UncoverTexture( Moonlight::TextureType::Diffuse );
+        InSurface.Material->UncoverTexture( Moonlight::TextureType::Emissive );
+    }
+    InSurface.Material = nullptr;
+    InSurface.OnDiffuse = false;
+    InSurface.OnEmissive = false;
+}
+#endif

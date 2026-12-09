@@ -64,12 +64,13 @@ void main()
 		// The planet's surface, lit directly and by the sky (roughly a quarter of the sun's share).
 		vec3 pos = origin + dir * tGround;
 		vec3 normal = normalize(pos);
-		vec3 lit = u_skySunColor.rgb * skySolarVisibility(pos + vec3(u_skyCamera.x, 0.0, u_skyCamera.z)) * skyLightTransmittance(pos, sunDir, u_skySun.w) * (saturate(dot(normal, sunDir)) + 0.08);
+		// Under cloud it has the sky's share and what the clouds leave of the rest.
+		vec3 lit = u_skySunColor.rgb * skySolarVisibility(pos + vec3(u_skyCamera.x, 0.0, u_skyCamera.z)) * skyLightTransmittance(pos, sunDir, u_skySun.w) * (saturate(dot(normal, sunDir)) * u_skyGround.w + 0.08);
 		if (moonLit)
 		{
-			lit += u_skyMoonColor.rgb * skyLightTransmittance(pos, moonDir, u_skyMoon.w) * (saturate(dot(normal, moonDir)) + 0.08);
+			lit += u_skyMoonColor.rgb * skyLightTransmittance(pos, moonDir, u_skyMoon.w) * (saturate(dot(normal, moonDir)) * u_skyGround.w + 0.08);
 		}
-		luminance += throughput * lit * u_skyAtmosphere.z / SKY_PI;
+		luminance += throughput * lit * u_skyGround.rgb / SKY_PI;
 	}
 	gl_FragColor = vec4(luminance, 1.0);
 }

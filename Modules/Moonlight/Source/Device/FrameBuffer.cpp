@@ -71,7 +71,7 @@ bool Moonlight::FrameBuffer::IsIncomplete() const
     }
     for( const Mip* mip : { &AOBuffer, &AOBlurBuffer, &FogBuffer, &FogBlurBuffer, &FogHistory[0], &FogHistory[1],
              &TemporalHistory[0], &TemporalHistory[1], &DoFCoC, &DoFPrefilter, &DoFRadius[0], &DoFRadius[1], &DoFNear, &DoFFar, &DoFOutput, &DoFSplitOutput,
-             &CloudHistory[0], &CloudHistory[1], &GraphHdr[0], &GraphHdr[1], &GraphLdr[0], &GraphLdr[1], &GraphSceneMips, &UpscaleInput, &EraInput } )
+             &CloudHistory[0], &CloudHistory[1], &CloudMarched, &GraphHdr[0], &GraphHdr[1], &GraphLdr[0], &GraphLdr[1], &GraphSceneMips, &UpscaleInput, &EraInput } )
     {
         if( missing( *mip ) ) return true;
     }
@@ -168,6 +168,13 @@ void Moonlight::FrameBuffer::Release()
         DestroyIfValid( clouds.Buffer );
         DestroyIfValid( clouds.Color );
     }
+    for( bgfx::TextureHandle& distance : CloudDistance )
+    {
+        DestroyIfValid( distance );
+    }
+    DestroyIfValid( CloudMarched.Buffer );
+    DestroyIfValid( CloudMarched.Color );
+    DestroyIfValid( CloudMarchedDistance );
     CloudValid = false;
     for( Mip& fog : FogHistory )
     {
@@ -363,15 +370,65 @@ bool Moonlight::FrameBuffer::EnsureFroxelTargets( uint16_t InWidth, uint16_t InH
 }
 
 
-void Moonlight::FrameBuffer::EnsureCloudTargets()
+uint16_t Moonlight::FrameBuffer::CloudTargetSize( uint32_t InSize, float InScale )
 {
-    for( Mip& clouds : CloudHistory )
+    // (Even, so every 2x2 block of the picture is whole.)
+    const uint32_t size = static_cast<uint32_t>( static_cast<float>( InSize ) * std::clamp( InScale, 0.05f, 1.f ) * 0.5f + 0.5f ) * 2;
+    return static_cast<uint16_t>( std::clamp<uint32_t>( size, 2, std::max<uint32_t>( InSize, 2 ) ) );
+}
+
+
+void Moonlight::FrameBuffer::EnsureCloudTargets( float InScale )
+{
+    const uint16_t width = CloudTargetSize( Width, InScale );
+    const uint16_t height = CloudTargetSize( Height, InScale );
+    const int next = 1 - static_cast<int>( CloudIndex );
+    for( int i = 0; i < 2; ++i )
     {
-        if( !bgfx::isValid( clouds.Color ) )
+        Mip& clouds = CloudHistory[i];
+        const bool made = bgfx::isValid( clouds.Color );
+        // The one about to be drawn to takes the size asked for. The one holding the picture so
+        // far keeps its own: the resolve reads it by direction, whatever its size, so a change
+        // of quality draws the new picture over the old one and doesn't start it again.
+        if( made && ( i != next || ( clouds.Width == width && clouds.Height == height ) ) )
         {
-            clouds = CreateColorTarget( static_cast<uint16_t>( std::max<uint32_t>( Width / 2, 1 ) ), static_cast<uint16_t>( std::max<uint32_t>( Height / 2, 1 ) ), bgfx::TextureFormat::RGBA16F, "Sky Clouds" );
+            continue;
+        }
+        if( !made && i != next )
+        {
+            // (No picture so far: nothing to keep.)
             CloudValid = false;
         }
+        DestroyIfValid( clouds.Buffer );
+        DestroyIfValid( clouds.Color );
+        DestroyIfValid( CloudDistance[i] );
+        // The clouds, and beside them how far off the cloud in each texel is: next frame
+        // finds where that cloud has got to on screen by it.
+        clouds.Width = width;
+        clouds.Height = height;
+        clouds.Color = bgfx::createTexture2D( clouds.Width, clouds.Height, false, 1, bgfx::TextureFormat::RGBA16F, BGFX_TEXTURE_RT | kClampLinear );
+        bgfx::setName( clouds.Color, "Sky Clouds" );
+        CloudDistance[i] = bgfx::createTexture2D( clouds.Width, clouds.Height, false, 1, bgfx::TextureFormat::R16F, BGFX_TEXTURE_RT | kClampLinear );
+        bgfx::setName( CloudDistance[i], "Sky Cloud Distance" );
+        const bgfx::TextureHandle attachments[2] = { clouds.Color, CloudDistance[i] };
+        clouds.Buffer = CreateChecked( 2, attachments, "Sky Clouds" );
+    }
+    // One texel to every 2x2 block of the picture being drawn.
+    const uint16_t marchedWidth = static_cast<uint16_t>( ( width + 1 ) / 2 );
+    const uint16_t marchedHeight = static_cast<uint16_t>( ( height + 1 ) / 2 );
+    if( !bgfx::isValid( CloudMarched.Color ) || CloudMarched.Width != marchedWidth || CloudMarched.Height != marchedHeight )
+    {
+        DestroyIfValid( CloudMarched.Buffer );
+        DestroyIfValid( CloudMarched.Color );
+        DestroyIfValid( CloudMarchedDistance );
+        CloudMarched.Width = marchedWidth;
+        CloudMarched.Height = marchedHeight;
+        CloudMarched.Color = bgfx::createTexture2D( CloudMarched.Width, CloudMarched.Height, false, 1, bgfx::TextureFormat::RGBA16F, BGFX_TEXTURE_RT | kClampLinear );
+        bgfx::setName( CloudMarched.Color, "Sky Clouds Marched" );
+        CloudMarchedDistance = bgfx::createTexture2D( CloudMarched.Width, CloudMarched.Height, false, 1, bgfx::TextureFormat::R16F, BGFX_TEXTURE_RT | kClampLinear );
+        bgfx::setName( CloudMarchedDistance, "Sky Clouds Marched Distance" );
+        const bgfx::TextureHandle attachments[2] = { CloudMarched.Color, CloudMarchedDistance };
+        CloudMarched.Buffer = CreateChecked( 2, attachments, "Sky Clouds Marched" );
     }
 }
 

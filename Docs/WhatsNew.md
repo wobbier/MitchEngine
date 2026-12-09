@@ -2,6 +2,44 @@
 
 > Shown by Help > What's New, and once by itself whenever this page changes (ED-3). Newest first.
 
+## December 2026: cloud quality
+
+- **Cloud Quality** (Background > Procedural Sky > Clouds; 0.25 to 4, 1 is what clouds were drawn at before): how finely the sky's clouds are drawn, for a sky that is the whole picture. Above 1 the clouds' picture has more pixels (the screen's own resolution at 4), every billow is shaded by the ones beside it, and the fine detail reaches further off. Below 1 it has fewer. The cloud pass costs about in proportion: at 5120×1440 on an RTX 4090 over a cloud sea, 1.5 ms at 1, 2.8 ms at 2 and 5.8 ms at 4. It can change while a scene plays without the clouds starting over.
+- `MaxCloudQuality` in a hardware profile's or quality preset's `Caps` holds it down for players. The built-in presets now set it: Low 0.5 (clouds a little softer than before on Low), Medium 1, High 2, Ultra none; the Steam Deck profile 0.5.
+- An overcast keeps its cumulus tops. Near full **Coverage** the clouds join into a deck from the base up and their tops stand out of it, where from above they were cut off flat (a sea of mesas). From below an overcast looks as it did.
+
+## December 2026: clouds in motion
+
+- Clouds hold up in motion. Falling or flying fast through them, a sky whose hour turns quickly, and camera cuts no longer show a dotted or smeared picture: each frame's new samples now correct the whole picture, not one pixel in four. After a cut the clouds come in soft and sharpen within about a tenth of a second.
+- The cloud pass costs about half what it did (around 1.6 ms, from 2.9 ms, at 5120×1440 on an RTX 4090).
+- **Heap Clearing** (Background > Procedural Sky > Clouds): keeps the heaps off the camera. None stands with any part of it inside the **Clearing Radius**, and each is there whole or not at all, so none is cut through or swells out of the air as the camera passes. **Clearing** now thins the layer only.
+- Heaps come in a real range of sizes: a few broad massifs with several summits, more middling ones wider than they are tall, and small ones between, in groups with open sky between them, where they stood as a field of similar towers.
+- The high deck is thin, see-through cirrus that fades out along its fibres, where it was white patches with frayed edges.
+- Clouds next to a heap that isn't there (at Heaps below 100%, or inside the heap clearing) no longer show holes.
+
+## December 2026: clouds rebuilt
+
+- The procedural sky's clouds are new from the ground up. Cumulus are now grown as real cloud forms (a mound, turrets, flat bases) and carved with fine billows, instead of noise cut at a threshold, so they hold their shape from the ground, from the side and from above. Heaps and the far towers are the same forms at larger sizes.
+- Clouds are lit across their surface: bright where they face the sun, shaded round the far side, each billow lit down one flank. Far clouds pale and warm into the air's haze.
+- **Cloud Coverage** now means the share of the ground under cloud, and clouds appear one by one and grow as it rises. **Heaps** and **Convection** bring their clouds up whole.
+- The high deck is drawn-out cirrus fibres.
+- **Ground Color** (Background > Procedural Sky): the colour of the land the sky shows below the horizon from high up, and of the light it bounces onto the clouds' undersides.
+- `--sky-settings '{"Time":17.5,"CloudCoverage":0.4}'` on the command line overrides any procedural sky field for a run (numbers with a decimal point).
+- The sky's settings and their names are unchanged; scenes need no edits, but will look different.
+
+## December 2026: cumulus heaps, high cloud and cloud shadows
+
+- The procedural sky has three more kinds of cloud to set on a camera (Background > Procedural Sky > Clouds). **Heaps** stands cumulus congestus up from the cloud base, near the camera as well as far off, a kilometre or three across and as tall as **Heap Height**; at Coverage 0 they stand alone in a clear sky. **High Cloud** lays a thin deck far above: patches of cirrus drawn out along the wind and ripples of altocumulus. Both are 0 (off) by default, so existing skies look as they did apart from the lighting below.
+- Clouds are lit with more shape: shaded sides take the blue of the sky on that side, crevices and undersides are darker, thin edges in front of the sun glow, and the smallest billows near the camera shade one another.
+- **Cloud Shadows** (on by default): the clouds shade the sun where their shadows fall, so patches of shadow move over the ground and stand in fog as shafts, instead of the whole scene dimming at once when a cloud crosses the sun. It covers 4 km round the camera while the sun is more than about 6 degrees up.
+- **North Offset** turns the sun, the moon, the stars and the wind round the scene, to light it from the side a shot wants without changing the time of day.
+- Flying past or up through cloud no longer drags last frame's picture along: the clouds' frame history follows each cloud by its distance.
+
+## December 2026: UI on screens in the world
+
+- Add a **UISurface** beside a `UIDocument` and the document shows on that entity's mesh instead of over the screen: a laptop, a monitor, a sign. Its settings are the page's pixel size, which face of the box it covers (a primitive Cube's, through the material's tiling), a dp scale, the colour behind the page, and whether it takes input. The mouse works by pointing at the screen in the world (the cursor's ray from the main camera), and the keys, gamepad and `InjectUiNav` go to the page while it is up. Script view models drive it as they drive any document. Hiding the document frees the page and puts the mesh's own textures back; a scene saved meanwhile keeps its own textures. Up to 7 pages show at once. See `Docs/UI-RmlUi-and-ImGui.md`.
+- For engine code: `Camera::ScreenToRay` (C#'s `Camera.ScreenToRay` now uses it), `Texture::CreateExternal` for a handle made elsewhere, and `Material::CoverTexture` / `UncoverTexture` to show a texture in a slot without changing what the material saves.
+
 ## December 2026: light clusters built on the GPU
 
 - Where compute is available, each camera's clustered light lists are now built by three compute passes instead of on the CPU: the same lists in the same textures, so lighting looks exactly as before. In a concert venue with 42 lights and three cameras this takes the renderer's CPU time for the lists from about 0.7 ms a frame to 0.015 ms, for about 0.03 ms of GPU time a camera. `--no-gpu-light-clusters`, or GPU Light Clusters in RenderCore's inspector, builds them on the CPU as before; without compute the CPU build is used by itself. `--verify-gpu-light-clusters` compares the two builds while the game runs.

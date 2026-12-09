@@ -86,9 +86,9 @@ Presets are data in the profiles files (`QualityPresets`, engine file first, the
 
 | Preset | Caps |
 |--------|------|
-| Low | 1024 textures and shadows; no AO, DoF, volumetric fog or TAA |
-| Medium | 2048 textures and shadows; volumetric fog at most 16 steps, 4 samples per light (`MaxVolumetricLightSamples`) and 60 froxel rows (`MaxFroxelRows`) |
-| High | Shadows up to 4096; volumetric fog at most 64 steps |
+| Low | 1024 textures and shadows; no AO, DoF, volumetric fog or TAA; sky clouds at half their standard quality (`MaxCloudQuality` 0.5) |
+| Medium | 2048 textures and shadows; volumetric fog at most 16 steps, 4 samples per light (`MaxVolumetricLightSamples`) and 60 froxel rows (`MaxFroxelRows`); sky clouds at most at their standard quality (`MaxCloudQuality` 1) |
+| High | Shadows up to 4096; volumetric fog at most 64 steps; sky clouds at most at twice their standard quality (`MaxCloudQuality` 2) |
 | Ultra | None |
 
 ### Rebinds
