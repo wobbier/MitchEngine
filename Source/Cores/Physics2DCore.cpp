@@ -12,6 +12,7 @@
 #include "Engine/ProjectSettings.h"
 #include "Engine/World.h"
 #include "Physics/Box2DUtils.h"
+#include "Physics/PhysicsEntityKeys.h"
 #include "Physics/PhysicsHash.h"
 #include "CLog.h"
 #include "optick.h"
@@ -67,18 +68,19 @@ namespace
             && std::abs( b2UnwindAngle( InAngleA - InAngleB ) ) < kEpsilon;
     }
 
-    void* UserDataFor( Entity& InEntity )
+    // User data holds a 32-bit key, not the 64-bit id (Physics/PhysicsEntityKeys.h).
+    void* UserDataFor( PhysicsEntityKeys& InKeys, Entity& InEntity )
     {
-        return reinterpret_cast<void*>( static_cast<uintptr_t>( InEntity.GetId().Value() ) );
+        return PhysicsEntityKeys::ToUserData( InKeys.Register( InEntity.GetId() ) );
     }
 
-    EntityHandle EntityFromUserData( World& InWorld, void* InUserData )
+    EntityHandle EntityFromUserData( World& InWorld, const PhysicsEntityKeys& InKeys, void* InUserData )
     {
-        return InUserData ? InWorld.FindEntityByIDValue( static_cast<uint64_t>( reinterpret_cast<uintptr_t>( InUserData ) ) ) : EntityHandle();
+        return InUserData ? InWorld.GetEntity( InKeys.Resolve( PhysicsEntityKeys::FromUserData( InUserData ) ) ) : EntityHandle();
     }
 
     // The collider's entity (segment shapes too), falling back to the body's owner.
-    EntityHandle EntityOfShape( World& InWorld, b2ShapeId InShape )
+    EntityHandle EntityOfShape( World& InWorld, const PhysicsEntityKeys& InKeys, b2ShapeId InShape )
     {
         if( !b2Shape_IsValid( InShape ) )
         {
@@ -86,9 +88,9 @@ namespace
         }
         if( void* data = b2Shape_GetUserData( InShape ) )
         {
-            return EntityFromUserData( InWorld, data );
+            return EntityFromUserData( InWorld, InKeys, data );
         }
-        return EntityFromUserData( InWorld, b2Body_GetUserData( b2Shape_GetBody( InShape ) ) );
+        return EntityFromUserData( InWorld, InKeys, b2Body_GetUserData( b2Shape_GetBody( InShape ) ) );
     }
 
     b2Filter FilterFor( Entity& InEntity )
@@ -268,6 +270,7 @@ void Physics2DCore::DestroyWorld()
     }
     m_world = 0;
     m_groundBody = 0;
+    m_entityKeys.Clear();
     // Components keep stale ids, which Box2D rejects (the world generation is part of every id).
     m_bodies.clear();
 }
@@ -414,9 +417,9 @@ void Physics2DCore::BuildShapes( BodyRecord& InRecord, const std::vector<EntityH
         auto toBody = [&]( const Vector2& InPoint ) {
             return b2Add( ToB2( offset ), b2RotateVector( frameRotation, b2Vec2{ InPoint.x * scale.x, InPoint.y * scale.y } ) );
         };
-        auto makeDef = [&entity]( const Collider2DSettings& InSettings ) {
+        auto makeDef = [this, &entity]( const Collider2DSettings& InSettings ) {
             b2ShapeDef def = b2DefaultShapeDef();
-            def.userData = UserDataFor( entity );
+            def.userData = UserDataFor( m_entityKeys, entity );
             def.density = InSettings.Density;
             def.material.friction = InSettings.Friction;
             def.material.restitution = InSettings.Restitution;
@@ -657,7 +660,7 @@ void Physics2DCore::SyncBodies()
             def.type = b2_staticBody;
             def.position = ToB2( position );
             def.rotation = b2MakeRot( angle );
-            def.userData = UserDataFor( owner );
+            def.userData = UserDataFor( m_entityKeys, owner );
             record.Body = Pack( b2CreateBody( world, &def ) );
             record.BodySignature = 0;
             record.ShapeSignature = 0;
@@ -788,7 +791,7 @@ void Physics2DCore::SyncJoints()
             def.localAnchorB = localB;
             def.referenceAngle = referenceAngle;
             def.collideConnected = joint->CollideConnected;
-            def.userData = UserDataFor( entity );
+            def.userData = UserDataFor( m_entityKeys, entity );
             created = b2CreateWeldJoint( world, &def );
             break;
         }
@@ -810,7 +813,7 @@ void Physics2DCore::SyncJoints()
             def.hertz = joint->SpringFrequency;
             def.dampingRatio = joint->SpringDamping;
             def.collideConnected = joint->CollideConnected;
-            def.userData = UserDataFor( entity );
+            def.userData = UserDataFor( m_entityKeys, entity );
             created = b2CreateRevoluteJoint( world, &def );
             break;
         }
@@ -833,7 +836,7 @@ void Physics2DCore::SyncJoints()
             def.hertz = joint->SpringFrequency;
             def.dampingRatio = joint->SpringDamping;
             def.collideConnected = joint->CollideConnected;
-            def.userData = UserDataFor( entity );
+            def.userData = UserDataFor( m_entityKeys, entity );
             created = b2CreatePrismaticJoint( world, &def );
             break;
         }
@@ -854,7 +857,7 @@ void Physics2DCore::SyncJoints()
             def.hertz = joint->SpringFrequency;
             def.dampingRatio = joint->SpringDamping;
             def.collideConnected = joint->CollideConnected;
-            def.userData = UserDataFor( entity );
+            def.userData = UserDataFor( m_entityKeys, entity );
             created = b2CreateDistanceJoint( world, &def );
             break;
         }
@@ -876,7 +879,7 @@ void Physics2DCore::SyncJoints()
             def.hertz = joint->SpringFrequency;
             def.dampingRatio = joint->SpringDamping;
             def.collideConnected = joint->CollideConnected;
-            def.userData = UserDataFor( entity );
+            def.userData = UserDataFor( m_entityKeys, entity );
             created = b2CreateWheelJoint( world, &def );
             break;
         }
@@ -933,10 +936,10 @@ void Physics2DCore::SyncCharacterBody( CharacterController2D& InController, Enti
     b2BodyDef def = b2DefaultBodyDef();
     def.type = b2_kinematicBody;
     def.position = ToB2( InController.m_position );
-    def.userData = UserDataFor( InEntity );
+    def.userData = UserDataFor( m_entityKeys, InEntity );
     const b2BodyId body = b2CreateBody( WorldId( m_world ), &def );
     b2ShapeDef shapeDef = b2DefaultShapeDef();
-    shapeDef.userData = UserDataFor( InEntity );
+    shapeDef.userData = UserDataFor( m_entityKeys, InEntity );
     shapeDef.filter = FilterFor( InEntity );
     shapeDef.filter.maskBits &= ~InController.m_selfBit;   // invisible to its own mover queries
     shapeDef.enableSensorEvents = true;
@@ -1188,8 +1191,8 @@ void Physics2DCore::ProcessEvents()
     {
         const b2ContactBeginTouchEvent& touch = contacts.beginEvents[i];
         CollisionEvent event;
-        event.A = EntityOfShape( world, touch.shapeIdA );
-        event.B = EntityOfShape( world, touch.shapeIdB );
+        event.A = EntityOfShape( world, m_entityKeys, touch.shapeIdA );
+        event.B = EntityOfShape( world, m_entityKeys, touch.shapeIdB );
         event.State = CollisionEvent::Phase::Enter;
         event.Is2D = true;
         if( touch.manifold.pointCount > 0 )
@@ -1202,8 +1205,8 @@ void Physics2DCore::ProcessEvents()
     for( int i = 0; i < contacts.endCount; ++i )
     {
         CollisionEvent event;
-        event.A = EntityOfShape( world, contacts.endEvents[i].shapeIdA );
-        event.B = EntityOfShape( world, contacts.endEvents[i].shapeIdB );
+        event.A = EntityOfShape( world, m_entityKeys, contacts.endEvents[i].shapeIdA );
+        event.B = EntityOfShape( world, m_entityKeys, contacts.endEvents[i].shapeIdB );
         event.State = CollisionEvent::Phase::Exit;
         event.Is2D = true;
         m_pendingEvents.push_back( event );
@@ -1213,8 +1216,8 @@ void Physics2DCore::ProcessEvents()
     for( int i = 0; i < sensors.beginCount; ++i )
     {
         CollisionEvent event;
-        event.A = EntityOfShape( world, sensors.beginEvents[i].sensorShapeId );
-        event.B = EntityOfShape( world, sensors.beginEvents[i].visitorShapeId );
+        event.A = EntityOfShape( world, m_entityKeys, sensors.beginEvents[i].sensorShapeId );
+        event.B = EntityOfShape( world, m_entityKeys, sensors.beginEvents[i].visitorShapeId );
         event.State = CollisionEvent::Phase::Enter;
         event.IsTrigger = true;
         event.Is2D = true;
@@ -1223,8 +1226,8 @@ void Physics2DCore::ProcessEvents()
     for( int i = 0; i < sensors.endCount; ++i )
     {
         CollisionEvent event;
-        event.A = EntityOfShape( world, sensors.endEvents[i].sensorShapeId );
-        event.B = EntityOfShape( world, sensors.endEvents[i].visitorShapeId );
+        event.A = EntityOfShape( world, m_entityKeys, sensors.endEvents[i].sensorShapeId );
+        event.B = EntityOfShape( world, m_entityKeys, sensors.endEvents[i].visitorShapeId );
         event.State = CollisionEvent::Phase::Exit;
         event.IsTrigger = true;
         event.Is2D = true;
@@ -1340,6 +1343,7 @@ namespace
     struct CastContext
     {
         World* GameWorld = nullptr;
+        const PhysicsEntityKeys* Keys = nullptr;
         float MaxDistance = 0.f;
         bool All = false;
         bool Hit = false;
@@ -1355,7 +1359,7 @@ namespace
             return -1.f;    // ignore triggers
         }
         RaycastHit hit;
-        hit.Entity = EntityOfShape( *self->GameWorld, InShape );
+        hit.Entity = EntityOfShape( *self->GameWorld, *self->Keys, InShape );
         Transform* transform = hit.Entity ? hit.Entity->TryGetComponent<Transform>() : nullptr;
         hit.Position = FromB2( InPoint, transform ? transform->GetWorldPosition().z : 0.f );
         hit.Normal = FromB2( InNormal, 0.f );
@@ -1374,6 +1378,7 @@ namespace
     struct OverlapContext
     {
         World* GameWorld = nullptr;
+        const PhysicsEntityKeys* Keys = nullptr;
         std::vector<EntityHandle>* Results = nullptr;
         bool PointTest = false;
         b2Vec2 Point{ 0.f, 0.f };
@@ -1386,7 +1391,7 @@ namespace
         {
             return true;
         }
-        EntityHandle entity = EntityOfShape( *self->GameWorld, InShape );
+        EntityHandle entity = EntityOfShape( *self->GameWorld, *self->Keys, InShape );
         if( entity && std::find( self->Results->begin(), self->Results->end(), entity ) == self->Results->end() )
         {
             self->Results->push_back( entity );
@@ -1405,6 +1410,7 @@ bool Physics2DCore::Raycast( const Vector2& InOrigin, const Vector2& InDirection
     const Vector2 direction = InDirection / InDirection.Length();
     CastContext context;
     context.GameWorld = &GetWorld();
+    context.Keys = &m_entityKeys;
     context.MaxDistance = InMaxDistance;
     b2World_CastRay( WorldId( m_world ), ToB2( InOrigin ), ToB2( direction * InMaxDistance ), QueryFilterFor( InLayerMask ), CollectCast, &context );
     if( context.Hit )
@@ -1424,6 +1430,7 @@ std::vector<RaycastHit> Physics2DCore::RaycastAll( const Vector2& InOrigin, cons
     const Vector2 direction = InDirection / InDirection.Length();
     CastContext context;
     context.GameWorld = &GetWorld();
+    context.Keys = &m_entityKeys;
     context.MaxDistance = InMaxDistance;
     context.All = true;
     b2World_CastRay( WorldId( m_world ), ToB2( InOrigin ), ToB2( direction * InMaxDistance ), QueryFilterFor( InLayerMask ), CollectCast, &context );
@@ -1448,6 +1455,7 @@ bool Physics2DCore::CircleCast( const Vector2& InOrigin, float InRadius, const V
     const Vector2 direction = InDirection / InDirection.Length();
     CastContext context;
     context.GameWorld = &GetWorld();
+    context.Keys = &m_entityKeys;
     context.MaxDistance = InMaxDistance;
     const b2Vec2 center = ToB2( InOrigin );
     const b2ShapeProxy proxy = b2MakeProxy( &center, 1, InRadius );
@@ -1467,7 +1475,7 @@ std::vector<EntityHandle> Physics2DCore::OverlapCircle( const Vector2& InCenter,
     {
         return results;
     }
-    OverlapContext context{ &GetWorld(), &results };
+    OverlapContext context{ &GetWorld(), &m_entityKeys, &results };
     const b2Vec2 center = ToB2( InCenter );
     const b2ShapeProxy proxy = b2MakeProxy( &center, 1, InRadius );
     b2World_OverlapShape( WorldId( m_world ), &proxy, QueryFilterFor( InLayerMask ), CollectOverlap, &context );
@@ -1482,7 +1490,7 @@ std::vector<EntityHandle> Physics2DCore::OverlapBox( const Vector2& InCenter, co
     {
         return results;
     }
-    OverlapContext context{ &GetWorld(), &results };
+    OverlapContext context{ &GetWorld(), &m_entityKeys, &results };
     const b2Rot rotation = b2MakeRot( InAngleDegrees * kToRadians );
     const b2Vec2 center = ToB2( InCenter );
     const b2Vec2 corners[4] = {
@@ -1504,7 +1512,7 @@ std::vector<EntityHandle> Physics2DCore::OverlapPoint( const Vector2& InPoint, u
     {
         return results;
     }
-    OverlapContext context{ &GetWorld(), &results, true, ToB2( InPoint ) };
+    OverlapContext context{ &GetWorld(), &m_entityKeys, &results, true, ToB2( InPoint ) };
     const b2AABB box{ b2Vec2{ InPoint.x - 0.001f, InPoint.y - 0.001f }, b2Vec2{ InPoint.x + 0.001f, InPoint.y + 0.001f } };
     b2World_OverlapAABB( WorldId( m_world ), box, QueryFilterFor( InLayerMask ), CollectOverlap, &context );
     return results;

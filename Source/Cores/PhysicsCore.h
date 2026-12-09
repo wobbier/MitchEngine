@@ -1,6 +1,7 @@
 #pragma once
 #include "ECS/Core.h"
 #include "ECS/CoreDetail.h"
+#include "Physics/PhysicsEntityKeys.h"
 #include "Physics/PhysicsTypes.h"
 #include "Jobs/JobSystem.h"
 #include "Math/Quaternion.h"
@@ -175,6 +176,7 @@ private:
     float m_lastStepMs = 0.f;
     uint64_t m_simTick = 0;
     std::unordered_map<uint64_t, BodyRecord> m_bodies;  // by owner entity id
+    PhysicsEntityKeys m_entityKeys;  // entity ids behind the shape / body / joint user data
     std::unordered_map<uint64_t, uint64_t> m_characterBodies;  // character capsule body by entity id
     std::unordered_map<Moonlight::MeshData*, void*> m_hulls;
     std::unordered_map<Moonlight::MeshData*, void*> m_meshes;

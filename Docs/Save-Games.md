@@ -30,6 +30,7 @@ A save game is a snapshot of the running scene in a named slot under `user://Sav
 | `Source/Scripting/Bindings/Systems/SaveGame.bindings.cpp` | The `SaveGame_*` ABI slots |
 | `Modules/Havana/Source/Editor/EditorAutomation.cpp` | `save-game`, `load-game`, `delete-save`, `assert-save`, `save-assert` |
 | `Tests/Source/SaveGameTests.cpp` | Slot names, the write/read round trip, migrations |
+| `Tests/Source/FormatGoldenTests.cpp` | The exact bytes of a slot's `Save.json` (compact, keys sorted) and `Meta.json` (4-space indent), so other targets write the same files (WEB-19) |
 
 ## C#
 

@@ -17,6 +17,7 @@
 #include "Graphics/MeshData.h"
 #include "Physics/Box3DUtils.h"
 #include "Physics/PhysicsDebugDraw.h"
+#include "Physics/PhysicsEntityKeys.h"
 #include "Physics/PhysicsHash.h"
 #include "Physics/TerrainCollisionCook.h"
 #include "Core/CommandLine.h"
@@ -109,14 +110,20 @@ namespace
     }
 
 
-    EntityHandle EntityFromUserData( World& InWorld, void* InUserData )
+    // User data holds a 32-bit key, not the 64-bit id (Physics/PhysicsEntityKeys.h).
+    EntityHandle EntityFromUserData( World& InWorld, const PhysicsEntityKeys& InKeys, void* InUserData )
     {
-        return InWorld.FindEntityByIDValue( static_cast<uint64_t>( reinterpret_cast<uintptr_t>( InUserData ) ) );
+        return InWorld.GetEntity( InKeys.Resolve( PhysicsEntityKeys::FromUserData( InUserData ) ) );
     }
 
-    void* UserDataFor( Entity& InEntity )
+    uint64_t IdValueOf( const PhysicsEntityKeys& InKeys, void* InUserData )
     {
-        return reinterpret_cast<void*>( static_cast<uintptr_t>( InEntity.GetId().Value() ) );
+        return InKeys.Resolve( PhysicsEntityKeys::FromUserData( InUserData ) ).Value();
+    }
+
+    void* UserDataFor( PhysicsEntityKeys& InKeys, Entity& InEntity )
+    {
+        return PhysicsEntityKeys::ToUserData( InKeys.Register( InEntity.GetId() ) );
     }
 
     b3Filter FilterFor( Entity& InEntity )
@@ -224,7 +231,7 @@ void PhysicsCore::CreateWorld()
         const PhysicsCore* self = static_cast<const PhysicsCore*>( ctx );
         // The shape user data is the collider entity, including children of compound bodies.
         auto passes = [self]( b3ShapeId host, b3ShapeId traveller ) {
-            const uint64_t id = static_cast<uint64_t>( reinterpret_cast<uintptr_t>( b3Shape_GetUserData( host ) ) );
+            const uint64_t id = IdValueOf( self->m_entityKeys, b3Shape_GetUserData( host ) );
             if( !self->HasPortalHost( id ) ) return false;
             const b3AABB bounds = b3Shape_GetAABB( traveller );
             const Vector3 center = FromB3( b3MulSV( 0.5f, b3Add( bounds.lowerBound, bounds.upperBound ) ) );
@@ -244,6 +251,7 @@ void PhysicsCore::DestroyWorld()
     }
     m_world = 0;
     m_groundBody = 0;
+    m_entityKeys.Clear();
     // Bodies died with the world. Components keep their stale ids, which Box3D rejects (the world
     // generation is part of every id); entities aren't touched since their World may be gone.
     m_bodies.clear();
@@ -535,7 +543,7 @@ bool PhysicsCore::BuildShapes( BodyRecord& InRecord, const std::vector<ColliderE
 
         auto makeDef = [this, &entity]( const ColliderSettings& InSettings ) {
             b3ShapeDef def = b3DefaultShapeDef();
-            def.userData = UserDataFor( entity );
+            def.userData = UserDataFor( m_entityKeys, entity );
             def.density = InSettings.Density;
             def.baseMaterial.friction = InSettings.Friction;
             def.baseMaterial.restitution = InSettings.Restitution;
@@ -603,7 +611,7 @@ bool PhysicsCore::BuildShapes( BodyRecord& InRecord, const std::vector<ColliderE
             {
                 InRecord.TerrainSource = data;
                 b3ShapeDef def = b3DefaultShapeDef();
-                def.userData = UserDataFor( entity ); def.filter = FilterFor( entity );
+                def.userData = UserDataFor( m_entityKeys, entity ); def.filter = FilterFor( entity );
                 def.baseMaterial.friction = std::clamp( terrain->Friction, 0.f, 2.f );
                 def.baseMaterial.restitution = std::clamp( terrain->Restitution, 0.f, 1.f );
                 def.enableContactEvents = true; def.enablePreSolveEvents = HasPortalHost( entity.GetId().Value() ); def.updateBodyMass = false;
@@ -849,7 +857,7 @@ void PhysicsCore::SyncBodies( float InPhysicsStepSeconds )
             def.type = b3_staticBody;
             def.position = ToB3( position );
             def.rotation = ToB3( rotation );
-            def.userData = UserDataFor( owner );
+            def.userData = UserDataFor( m_entityKeys, owner );
             record.Body = Pack( b3CreateBody( world, &def ) );
             record.BodySignature = 0;
             record.ShapeSignature = 0;
@@ -995,7 +1003,7 @@ void PhysicsCore::SyncJoints()
         base.localFrameA = b3Transform{ b3InvRotateVector( poseA.q, b3Sub( anchor, poseA.p ) ), b3InvMulQuat( poseA.q, frameRotation ) };
         base.localFrameB = b3Transform{ b3InvRotateVector( poseB.q, b3Sub( anchor, poseB.p ) ), b3InvMulQuat( poseB.q, frameRotation ) };
         base.collideConnected = joint->CollideConnected;
-        base.userData = UserDataFor( entity );
+        base.userData = UserDataFor( m_entityKeys, entity );
 
         const float toRadians = kPi / 180.f;
         b3JointId created = b3_nullJointId;
@@ -1099,10 +1107,10 @@ void PhysicsCore::SyncCharacterBody( CharacterController& InController, Entity& 
     b3BodyDef def = b3DefaultBodyDef();
     def.type = b3_kinematicBody;
     def.position = ToB3( InController.m_position );
-    def.userData = UserDataFor( InEntity );
+    def.userData = UserDataFor( m_entityKeys, InEntity );
     const b3BodyId body = b3CreateBody( WorldId( m_world ), &def );
     b3ShapeDef shapeDef = b3DefaultShapeDef();
-    shapeDef.userData = UserDataFor( InEntity );
+    shapeDef.userData = UserDataFor( m_entityKeys, InEntity );
     shapeDef.filter = FilterFor( InEntity );
     shapeDef.enableSensorEvents = true;
     const b3Capsule capsule{ b3Vec3{ 0.f, -half, 0.f }, b3Vec3{ 0.f, half, 0.f }, InController.Radius };
@@ -1211,7 +1219,7 @@ void PhysicsCore::StepCharacter( Entity& entity, CharacterController& c, float I
     context.Extents = Vector3( c.Radius, c.Height * 0.5f, c.Radius );
     auto ignoreSelf = []( b3ShapeId shape, void* ctx ) -> bool {
         const MoverContext* self = static_cast<const MoverContext*>( ctx );
-        const uint64_t host = static_cast<uint64_t>( reinterpret_cast<uintptr_t>( b3Shape_GetUserData( shape ) ) );
+        const uint64_t host = IdValueOf( self->Physics->m_entityKeys, b3Shape_GetUserData( shape ) );
         // Triggers never block a character (the plane collector skips them too): sweeping into
         // one used to stop the move at its surface, so characters crept through trigger volumes.
         return !B3_ID_EQUALS( b3Shape_GetBody( shape ), self->Self ) && !b3Shape_IsSensor( shape )
@@ -1219,7 +1227,7 @@ void PhysicsCore::StepCharacter( Entity& entity, CharacterController& c, float I
     };
     auto collectPlanes = []( b3ShapeId shape, const b3PlaneResult* planes, int count, void* ctx ) -> bool {
         MoverContext* self = static_cast<MoverContext*>( ctx );
-        const uint64_t host = static_cast<uint64_t>( reinterpret_cast<uintptr_t>( b3Shape_GetUserData( shape ) ) );
+        const uint64_t host = IdValueOf( self->Physics->m_entityKeys, b3Shape_GetUserData( shape ) );
         if( B3_ID_EQUALS( b3Shape_GetBody( shape ), self->Self ) || b3Shape_IsSensor( shape )
             || self->Physics->FitsPortalPassage( host, self->Center, self->Extents ) )
         {
@@ -1412,8 +1420,8 @@ void PhysicsCore::ProcessEvents()
 {
     World& world = GetWorld();
     const b3WorldId worldId = WorldId( m_world );
-    auto entityOf = [&world]( b3ShapeId shape ) -> EntityHandle {
-        return b3Shape_IsValid( shape ) ? EntityFromUserData( world, b3Shape_GetUserData( shape ) ) : EntityHandle();
+    auto entityOf = [&world, this]( b3ShapeId shape ) -> EntityHandle {
+        return b3Shape_IsValid( shape ) ? EntityFromUserData( world, m_entityKeys, b3Shape_GetUserData( shape ) ) : EntityHandle();
     };
 
     const b3ContactEvents contacts = b3World_GetContactEvents( worldId );
@@ -1470,7 +1478,7 @@ void PhysicsCore::ProcessEvents()
     for( int i = 0; i < joints.count; ++i )
     {
         const b3JointId id = joints.jointEvents[i].jointId;
-        EntityHandle owner = EntityFromUserData( world, joints.jointEvents[i].userData );
+        EntityHandle owner = EntityFromUserData( world, m_entityKeys, joints.jointEvents[i].userData );
         if( owner )
         {
             if( PhysicsJoint* joint = owner->TryGetComponent<PhysicsJoint>(); joint && joint->m_joint == Pack( id ) )
@@ -1631,7 +1639,7 @@ void PhysicsCore::RefreshPortalContactFlags()
         {
             const b3ShapeId shape = Unpack<b3ShapeId>( packed );
             if( !b3Shape_IsValid( shape ) ) continue;
-            const uint64_t host = static_cast<uint64_t>( reinterpret_cast<uintptr_t>( b3Shape_GetUserData( shape ) ) );
+            const uint64_t host = IdValueOf( m_entityKeys, b3Shape_GetUserData( shape ) );
             const bool enabled = HasPortalHost( host );
             if( b3Shape_ArePreSolveEventsEnabled( shape ) == enabled ) continue;
             b3Shape_EnablePreSolveEvents( shape, enabled );
@@ -1741,7 +1749,7 @@ bool PhysicsCore::Raycast( const Vector3& InOrigin, const Vector3& InDirection, 
     {
         return false;
     }
-    OutHit.Entity = EntityFromUserData( GetWorld(), b3Shape_GetUserData( context.Shape ) );
+    OutHit.Entity = EntityFromUserData( GetWorld(), m_entityKeys, b3Shape_GetUserData( context.Shape ) );
     OutHit.Position = FromB3( context.Point );
     OutHit.Normal = FromB3( context.Normal );
     OutHit.Fraction = context.Fraction;
@@ -1762,9 +1770,10 @@ std::vector<RaycastHit> PhysicsCore::RaycastAll( const Vector3& InOrigin, const 
     struct Context
     {
         World* GameWorld;
+        const PhysicsEntityKeys* Keys;
         float MaxDistance;
         std::vector<RaycastHit> Hits;
-    } context{ &GetWorld(), InMaxDistance, {} };
+    } context{ &GetWorld(), &m_entityKeys, InMaxDistance, {} };
     if( m_world == 0 || InDirection.LengthSquared() < 1e-12f )
     {
         return {};
@@ -1778,7 +1787,7 @@ std::vector<RaycastHit> PhysicsCore::RaycastAll( const Vector3& InOrigin, const 
             }
             Context* self = static_cast<Context*>( ctx );
             RaycastHit hit;
-            hit.Entity = EntityFromUserData( *self->GameWorld, b3Shape_GetUserData( shape ) );
+            hit.Entity = EntityFromUserData( *self->GameWorld, *self->Keys, b3Shape_GetUserData( shape ) );
             hit.Position = FromB3( point );
             hit.Normal = FromB3( normal );
             hit.Fraction = fraction;
@@ -1800,10 +1809,11 @@ bool PhysicsCore::SphereCast( const Vector3& InOrigin, float InRadius, const Vec
     struct Context
     {
         World* GameWorld;
+        const PhysicsEntityKeys* Keys;
         float MaxDistance;
         bool Hit = false;
         RaycastHit Result;
-    } context{ &GetWorld(), InMaxDistance };
+    } context{ &GetWorld(), &m_entityKeys, InMaxDistance };
     const b3Vec3 center{ 0.f, 0.f, 0.f };
     const b3ShapeProxy proxy{ &center, 1, InRadius };
     b3World_CastShape( WorldId( m_world ), ToB3( InOrigin ), &proxy, ToB3( InDirection.Normalized() * InMaxDistance ), QueryFilterFor( InLayerMask ),
@@ -1814,7 +1824,7 @@ bool PhysicsCore::SphereCast( const Vector3& InOrigin, float InRadius, const Vec
             }
             Context* self = static_cast<Context*>( ctx );
             self->Hit = true;
-            self->Result.Entity = EntityFromUserData( *self->GameWorld, b3Shape_GetUserData( shape ) );
+            self->Result.Entity = EntityFromUserData( *self->GameWorld, *self->Keys, b3Shape_GetUserData( shape ) );
             self->Result.Position = FromB3( point );
             self->Result.Normal = FromB3( normal );
             self->Result.Fraction = fraction;
@@ -1839,8 +1849,9 @@ std::vector<EntityHandle> PhysicsCore::OverlapSphere( const Vector3& InCenter, f
     struct Context
     {
         World* GameWorld;
+        const PhysicsEntityKeys* Keys;
         std::vector<EntityHandle>* Results;
-    } context{ &GetWorld(), &results };
+    } context{ &GetWorld(), &m_entityKeys, &results };
     const b3Vec3 center{ 0.f, 0.f, 0.f };
     const b3ShapeProxy proxy{ &center, 1, InRadius };
     b3World_OverlapShape( WorldId( m_world ), ToB3( InCenter ), &proxy, QueryFilterFor( InLayerMask ),
@@ -1850,7 +1861,7 @@ std::vector<EntityHandle> PhysicsCore::OverlapSphere( const Vector3& InCenter, f
                 return true;   // skip triggers, keep looking
             }
             Context* self = static_cast<Context*>( ctx );
-            EntityHandle entity = EntityFromUserData( *self->GameWorld, b3Shape_GetUserData( shape ) );
+            EntityHandle entity = EntityFromUserData( *self->GameWorld, *self->Keys, b3Shape_GetUserData( shape ) );
             if( entity && std::find( self->Results->begin(), self->Results->end(), entity ) == self->Results->end() )
             {
                 self->Results->push_back( entity );
@@ -1871,8 +1882,9 @@ std::vector<EntityHandle> PhysicsCore::OverlapBox( const Vector3& InCenter, cons
     struct Context
     {
         World* GameWorld;
+        const PhysicsEntityKeys* Keys;
         std::vector<EntityHandle>* Results;
-    } context{ &GetWorld(), &results };
+    } context{ &GetWorld(), &m_entityKeys, &results };
     b3Vec3 corners[8];
     const b3Quat rotation = ToB3( InRotation );
     for( int i = 0; i < 8; ++i )
@@ -1887,7 +1899,7 @@ std::vector<EntityHandle> PhysicsCore::OverlapBox( const Vector3& InCenter, cons
                 return true;   // skip triggers, keep looking
             }
             Context* self = static_cast<Context*>( ctx );
-            EntityHandle entity = EntityFromUserData( *self->GameWorld, b3Shape_GetUserData( shape ) );
+            EntityHandle entity = EntityFromUserData( *self->GameWorld, *self->Keys, b3Shape_GetUserData( shape ) );
             if( entity && std::find( self->Results->begin(), self->Results->end(), entity ) == self->Results->end() )
             {
                 self->Results->push_back( entity );

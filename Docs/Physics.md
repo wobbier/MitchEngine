@@ -7,7 +7,7 @@ Physics comes in two engine-owned cores, each built on a library compiled from s
 
 Both cores step at the fixed rate while the world is started, then interpolate the poses they write to Transforms. Outside play mode, bodies follow their Transforms instead, so queries and gizmos stay in sync. Contacts and triggers are reported through `CollisionEvent`. Layers and a Project Settings collision matrix filter both collisions and queries. Solver work runs on the engine job system. Most of this doc describes the 3D core; [2D physics](#2d-physics-box2d) covers where the 2D core differs.
 
-> Verified against engine commit 8fdd99b1, 2026-10-09 (overhaul Wave 4); collision events and `CollisionRouter` against d6a8e92a plus the per-entity callbacks change, 2026-10-16.
+> Verified against engine commit 8fdd99b1, 2026-10-09 (overhaul Wave 4); collision events and `CollisionRouter` against d6a8e92a plus the per-entity callbacks change, 2026-10-16; entity user data against 8f619e23 plus WEB-17, 2026-12-09.
 
 ## Overview
 
@@ -42,7 +42,8 @@ Units are metres, kilograms and seconds. Angles on components are degrees; Box3D
 | `Source/Cores/Physics2DCore.h` / `.cpp` | The 2D core, the same structure on Box2D; its debug draw is built in |
 | `Source/Components/Physics/Rigidbody2D.h`, `Colliders2D.h`, `PhysicsJoint2D.h`, `CharacterController2D.h` | The 2D components |
 | `Source/Physics/Box2DUtils.h` / `Source/Physics/PhysicsHash.h` | Box2D conversions (XY plane, angle about Z) / hashing shared by both cores |
-| `Tests/Source/PhysicsTests.cpp` / `Tests/Source/Physics2DTests.cpp` | Behavioural tests |
+| `Source/Physics/PhysicsEntityKeys.h` | The 32-bit keys both cores store in Box3D / Box2D user data, and the entity ids behind them |
+| `Tests/Source/PhysicsTests.cpp` / `Tests/Source/Physics2DTests.cpp` / `Tests/Source/PhysicsEntityKeyTests.cpp` | Behavioural tests; user-data keys |
 
 ## How It Works
 
@@ -126,6 +127,10 @@ m_hits = GetEngine().Collisions->Subscribe( entity, [this]( const Collision& hit
 - Each contact reaches both sides. `Collision::Self` is the subscribed entity and `Normal` points from it towards `Other`.
 - The receivers on a side are the collider's entity and, when that has no body, the nearest ancestor with a `Rigidbody` / `Rigidbody2D` (compound bodies); `Collision::Collider` names the child collider. Scripts resolve targets the same way (`CollisionRouter::ResolveTargets`).
 - Subscribing or unsubscribing from a callback is safe (a new subscription hears the next contact change), and so is destroying a subscription after the router. Subscriptions are keyed by generational entity ids, so a recycled entity slot never inherits callbacks; entries of destroyed entities are dropped as new subscriptions come in. Every shape enables sensor and contact events. Joints whose break force was exceeded are destroyed from Box3D's joint events, and `PhysicsJoint` remembers that it broke.
+
+### Entity user data
+
+Every shape, body and joint both cores create carries its entity in the library's `void*` user data, which is how events and queries name entities. The pointer holds a 32-bit key, not the 64-bit `EntityID` (a 32-bit pointer, as on wasm32, would drop the generation): `PhysicsEntityKeys` (`Source/Physics/PhysicsEntityKeys.h`) makes the key the entity's slot index plus one (24 bits; 0 is "none") and the low 8 bits of its generation as a tag, and remembers the full generation that slot had when its key was handed out. Resolving rebuilds the full id, which `World::GetEntity` rejects if the entity has since been destroyed; once the slot is keyed for a newer entity the tag no longer matches and the old key resolves to nothing, so a leftover shape of a destroyed entity (an orphaned character capsule lives until the next step) never names the entity reusing its slot. Each core owns one table, filled on the main thread while bodies are built and only read during a step (the pre-solve callback runs on workers), and cleared with the physics world.
 
 ### Queries
 

@@ -3,6 +3,7 @@
 #include "ECS/CoreDetail.h"
 #include "Jobs/JobSystem.h"
 #include "Math/Vector2.h"
+#include "Physics/PhysicsEntityKeys.h"
 #include "Physics/PhysicsTypes.h"
 #include <array>
 #include <cstdint>
@@ -110,6 +111,7 @@ private:
     float m_lastStepMs = 0.f;
     uint32_t m_nextCharacterSlot = 0;
     std::unordered_map<uint64_t, BodyRecord> m_bodies;  // by owner entity id
+    PhysicsEntityKeys m_entityKeys;  // entity ids behind the shape / body / joint user data
     std::array<PhysicsTask, 128> m_tasks;
     int m_taskCount = 0;
     std::vector<CollisionEvent> m_pendingEvents;
