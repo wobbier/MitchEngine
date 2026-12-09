@@ -46,7 +46,7 @@ namespace Moonlight
     {
         m_supported = bgfx::isTextureValid( 0, true, 1, bgfx::TextureFormat::RGBA16F, BGFX_TEXTURE_RT | kCubeSampler );
 
-        if( ( bgfx::getCaps()->supported & BGFX_CAPS_COMPUTE ) != 0
+        if( IsComputeAvailable()
             && bgfx::isTextureValid( 0, true, 1, bgfx::TextureFormat::RGBA16F, BGFX_TEXTURE_COMPUTE_WRITE | kCubeSampler ) )
         {
             m_downsampleCs = AcquireComputeProgram( "Assets/Shaders/Env/EnvDownsample.comp" );
@@ -85,7 +85,7 @@ namespace Moonlight
 
     void EnvironmentLighting::Destroy()
     {
-        ReleaseFrameBuffers();
+        ReleaseFrameBuffers( UINT64_MAX );
         for( Probe& probe : m_probes )
         {
             DestroyProbe( probe );
@@ -154,6 +154,7 @@ namespace Moonlight
         {
             return nullptr;
         }
+        ReleaseFrameBuffers( InFrame );
         if( !m_brdfReady )
         {
             m_brdfReady = RenderBrdfLut( InViews );
@@ -250,7 +251,6 @@ namespace Moonlight
                     }
                 }
             }
-            ReleaseFrameBuffers();
         }
         return probe->Ready && m_brdfReady ? probe : nullptr;
     }
@@ -357,10 +357,17 @@ namespace Moonlight
     }
 
 
-    void EnvironmentLighting::ReleaseFrameBuffers()
+    void EnvironmentLighting::ReleaseFrameBuffers( uint64_t InFrame )
     {
-        // bgfx releases destroyed frame buffers after the frame renders, so this is safe right after
-        // the passes using them were submitted.
+        // Not in the frame that drew with them: a handle destroyed in a frame is free for reuse as soon
+        // as bgfx::frame() hands that frame over, and with the render thread the backend then sorts the
+        // frame (which reads each view's framebuffer size from the handle) while the main thread is
+        // already making the next frame's framebuffers. By the next frame's bgfx::frame() the backend
+        // has finished with it, so destroying them then is safe.
+        if( InFrame == m_frameBuffersFrame )
+        {
+            return;
+        }
         for( bgfx::FrameBufferHandle frameBuffer : m_frameBuffers )
         {
             if( bgfx::isValid( frameBuffer ) )
@@ -369,6 +376,7 @@ namespace Moonlight
             }
         }
         m_frameBuffers.clear();
+        m_frameBuffersFrame = InFrame;
     }
 
 
@@ -387,7 +395,6 @@ namespace Moonlight
         bgfx::setViewRect( view, 0, 0, 128, 128 );
         bgfx::setViewTransform( view, nullptr, ortho );
         Submit( view, m_brdfProgram );
-        ReleaseFrameBuffers();
         return true;
     }
 

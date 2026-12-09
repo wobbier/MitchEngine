@@ -61,24 +61,42 @@ bool Project::InitFromCommandLine()
         }
     }
 
-    std::string engine = root + "/Engine";
-    if( !IsEngineDirectory( engine ) && IsEngineCheckout( root ) )
+    VFS::Get().SetDefaultRoots( root, SelectEngine( root, FindExecutableEngine() ) );
+    return true;
+#endif
+}
+
+
+std::string Project::SelectEngine( const std::string& InRoot, const std::string& InExecutableEngine )
+{
+    std::error_code error;
+    const std::string embedded = InRoot + "/Engine";
+    if( !IsEngineDirectory( embedded ) && IsEngineCheckout( InRoot ) )
     {
         // Started in an engine checkout's own root (its unit tests, a debugger's default working
         // directory): the checkout is its own engine.
-        engine = root;
+        return InRoot;
     }
-    else if( !IsEngineDirectory( engine ) && fs::is_regular_file( root + "/" + kProjectFile, error ) )
+    if( !fs::is_regular_file( InRoot + "/" + kProjectFile, error ) || InExecutableEngine.empty() )
     {
-        const std::string found = FindExecutableEngine();
-        if( !found.empty() )
-        {
-            engine = found;
-        }
+        // Not a project (a cooked tree, a shipped build): never borrow engine files from wherever
+        // the executable sits.
+        return embedded;
     }
-    VFS::Get().SetDefaultRoots( root, engine );
-    return true;
-#endif
+    // The executable's code, its shaders, ScriptCore and data formats are one version, so its own
+    // engine wins over a project's Engine/ at another commit (ME-490: another checkout's Player
+    // found none of its newer shaders there). A project's own builds find its Engine/ anyway.
+    if( IsEngineDirectory( embedded ) && fs::equivalent( embedded, InExecutableEngine, error ) )
+    {
+        return embedded;
+    }
+    return Generic( fs::path( InExecutableEngine ) );
+}
+
+
+bool Project::IgnoresEmbeddedEngine()
+{
+    return !HasEmbeddedEngine() && IsEngineDirectory( GetRoot() + "/Engine" );
 }
 
 

@@ -20,6 +20,9 @@ namespace Moonlight
     // plus a few dispatch-only views in the same frame: the filters write the cube faces as image layers
     // and need no framebuffers. Without it the refresh is one step a frame over kRefreshSteps frames:
     // each step's six faces need a framebuffer apiece until the frame is done, and bgfx's pool is small.
+    // Those framebuffers are destroyed in the next frame, never the one that drew with them (ME-490: with
+    // the render thread, bgfx's backend sorts a frame while the API thread already reuses the handles
+    // destroyed in it, and the reused handle's size clipped the passes, leaving the probe black).
     class EnvironmentLighting
     {
     public:
@@ -89,11 +92,14 @@ namespace Moonlight
         bool RenderBrdfLut( ViewAllocator& InViews );
         bgfx::ViewId BeginPass( ViewAllocator& InViews, const char* InName, bgfx::TextureHandle InTarget, uint16_t InLayer, uint16_t InMip, uint16_t InSize );
         void Submit( bgfx::ViewId InView, const ShaderCommand& InProgram );
-        void ReleaseFrameBuffers();
+        // Destroys the framebuffers made in an earlier frame than InFrame (UINT64_MAX: all of them). Only
+        // Prepare makes them, after this call, so the list never mixes frames.
+        void ReleaseFrameBuffers( uint64_t InFrame );
         bool HasFrameBufferHeadroom( uint32_t InNeeded ) const;
 
         std::array<Probe, kProbeCount> m_probes;
-        std::vector<bgfx::FrameBufferHandle> m_frameBuffers;
+        std::vector<bgfx::FrameBufferHandle> m_frameBuffers;    // made in m_frameBuffersFrame
+        uint64_t m_frameBuffersFrame = 0;
         uint64_t m_lastUpdateFrame = UINT64_MAX;
 
         ShaderCommand m_captureProgram;

@@ -7,11 +7,13 @@
 // project before anything resolves a Path (ME_APPLICATION_MAIN, Havana's main), so the working
 // directory and the VFS's game root are the project. --project <folder | .meproj> picks it;
 // otherwise it is the working directory. Its engine is:
-//   1. <project>/Engine when that is an engine (the submodule layout every C++ game uses);
-//   2. otherwise, for a folder with a .meproj, the running executable's own engine: the nearest
-//      Engine/ at or above the executable's folder (a dev build in <checkout>/.build/<config>/,
-//      or an install that ships Engine/ beside its binaries). The VFS then serves "Engine/..."
-//      from there, so a C#-only project needs no copy of the engine.
+//   1. for a folder with a .meproj, the running executable's own engine: the nearest Engine/ at
+//      or above the executable's folder (a dev build in <checkout>/.build/<config>/, or an install
+//      that ships Engine/ beside its binaries). For a project's own builds that is its Engine/
+//      submodule; a shared editor or Player from another checkout keeps its own engine even when
+//      the project has an Engine/ (at another commit its shaders and formats don't match the code).
+//      The VFS then serves "Engine/..." from there, so a C#-only project needs no copy of it;
+//   2. otherwise (no executable engine, or no .meproj) <project>/Engine.
 // A folder without a .meproj (a cooked tree, a shipped build) never borrows engine files from
 // wherever its executable happens to sit. An engine checkout's own root is its own engine.
 class Project
@@ -28,6 +30,8 @@ public:
     static std::string GetEngineRoot();
     // The engine is the project's Engine/ subfolder (as opposed to the executable's engine).
     static bool HasEmbeddedEngine();
+    // The project has an Engine/ of its own, but this executable runs its own engine instead.
+    static bool IgnoresEmbeddedEngine();
     // The .meproj's "ProjectName", else the project folder's name.
     static std::string GetName();
     // The project has C++ game code (Game.sharpmake.cs), so it needs its own editor and game builds.
@@ -49,4 +53,7 @@ public:
     static bool IsEngineCheckout( const std::string& InDirectory );
     // The nearest engine at or above the executable's folder; empty when there is none.
     static std::string FindExecutableEngine();
+    // The engine a project at InRoot runs on, given the executable's engine (FindExecutableEngine,
+    // may be empty): the rules above. '/'-separated, no trailing slash.
+    static std::string SelectEngine( const std::string& InRoot, const std::string& InExecutableEngine );
 };

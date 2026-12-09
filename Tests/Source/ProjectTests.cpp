@@ -1,6 +1,7 @@
 #include <doctest/doctest.h>
 #include "Engine/Project.h"
 #include "Path.h"
+#include "Scripting/ScriptEngine.h"
 #include "VFS/VFS.h"
 #include <algorithm>
 #include <filesystem>
@@ -96,6 +97,67 @@ TEST_CASE( "Project: the running executable's engine is found above it" )
     ProjectTest::WriteTextFile( dir.Absolute + "/Assets/Config/Engine.cfg", "{}" );
     CHECK_FALSE( Project::IsEngineDirectory( dir.Absolute ) );
 }
+
+
+TEST_CASE( "Project: the executable's own engine wins over a project's Engine/ at another commit" )
+{
+    // ME-490: an engine checkout's Player ran a game whose Engine/ submodule was 244 commits older,
+    // and looked for its newer shaders there.
+    using namespace ProjectTest;
+    TempDir dir( ".tmp/Tests/ProjectSelectEngine" );
+    const std::string game = dir.Absolute + "/Game";
+    const std::string executableEngine = dir.Absolute + "/Checkout";
+    WriteTextFile( game + "/Project/Game.meproj", "{}" );
+    WriteTextFile( game + "/Engine/Assets/Config/HardwareProfiles.json", "{}" );
+    WriteTextFile( executableEngine + "/Assets/Config/HardwareProfiles.json", "{}" );
+    WriteTextFile( executableEngine + "/Engine.sharpmake.cs", "" );
+
+    // Another checkout's executable keeps its own engine; the project's own builds find its Engine/.
+    CHECK( Project::SelectEngine( game, executableEngine ) == executableEngine );
+    CHECK( Project::SelectEngine( game, executableEngine + "/" ) == executableEngine );
+    CHECK( Project::SelectEngine( game, game + "/Engine" ) == game + "/Engine" );
+    // No engine above the executable: the project's Engine/.
+    CHECK( Project::SelectEngine( game, "" ) == game + "/Engine" );
+
+    // A C#-only project (no Engine/) runs the executable's engine, as before.
+    const std::string scriptOnly = dir.Absolute + "/ScriptOnly";
+    WriteTextFile( scriptOnly + "/Project/Game.meproj", "{}" );
+    CHECK( Project::SelectEngine( scriptOnly, executableEngine ) == executableEngine );
+
+    // A folder without a .meproj (a cooked tree) never borrows the executable's engine.
+    const std::string cooked = dir.Absolute + "/Cooked";
+    WriteTextFile( cooked + "/Engine/Assets/Config/HardwareProfiles.json", "{}" );
+    CHECK( Project::SelectEngine( cooked, executableEngine ) == cooked + "/Engine" );
+
+    // An engine checkout's own root is its own engine, whatever executable runs there.
+    CHECK( Project::SelectEngine( executableEngine, game + "/Engine" ) == executableEngine );
+}
+
+
+#if USING( ME_SCRIPTING )
+TEST_CASE( "Scripts: MitchEngine.props names an engine outside the project, and a project's own engine removes it" )
+{
+    using namespace ProjectTest;
+    TempDir dir( ".tmp/Tests/ProjectEngineProps" );
+    const std::string game = dir.Absolute + "/Game";
+    const std::string outside = dir.Absolute + "/Checkout";
+    const std::string props = game + "/.tmp/MitchEngine.props";
+    WriteTextFile( game + "/Project/Game.meproj", "{}" );
+    {
+        ScopedRoots roots( game, outside );
+        ScriptEngine::WriteEngineProps();
+        std::ifstream stream( props );
+        const std::string text( ( std::istreambuf_iterator<char>( stream ) ), std::istreambuf_iterator<char>() );
+        CHECK( text.find( "<MitchEngineDir>" + outside + "/</MitchEngineDir>" ) != std::string::npos );
+    }
+    {
+        // ME-490: another checkout's Player left one behind; the project's own builds remove it.
+        ScopedRoots roots( game, game + "/Engine" );
+        ScriptEngine::WriteEngineProps();
+        CHECK_FALSE( std::filesystem::exists( props ) );
+    }
+}
+#endif
 
 
 TEST_CASE( "VFS: an engine outside the project answers its Engine/ spellings" )
