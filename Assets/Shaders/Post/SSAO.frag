@@ -83,7 +83,8 @@ void main()
 		}
 	}
 	occlusion /= float(kDirections) * (1.0 - u_ssao.z);
-	// Fade out sub-pixel radii, where the depth buffer cannot resolve the requested geometry.
-	float visibility = 1.0 - clamp(occlusion, 0.0, 1.0) * clamp(maxRadius, 0.0, 1.0);
+	// Fade out sub-pixel radii, and distances where a depth step is too coarse for the radius.
+	float fade = (1.0 - u_ssaoFade.z) * (1.0 - clamp((abs(p.z) - u_ssaoFade.x) * u_ssaoFade.y, 0.0, 1.0));
+	float visibility = 1.0 - clamp(occlusion, 0.0, 1.0) * clamp(maxRadius, 0.0, 1.0) * fade;
 	gl_FragColor = vec4_splat(visibility);
 }

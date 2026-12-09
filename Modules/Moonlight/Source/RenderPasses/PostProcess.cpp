@@ -1,4 +1,5 @@
 #include "PostProcess.h"
+#include "Camera/AmbientOcclusionFade.h"
 #include "Camera/CameraData.h"
 #include "Camera/DepthOfField.h"
 #include "Device/FrameBuffer.h"
@@ -141,6 +142,7 @@ namespace Moonlight
         u_ssaoProjection = bgfx::createUniform( "u_ssaoProjection", bgfx::UniformType::Vec4 );
         u_ssaoScreen = bgfx::createUniform( "u_ssaoScreen", bgfx::UniformType::Vec4 );
         u_ssaoInvProjection = bgfx::createUniform( "u_ssaoInvProjection", bgfx::UniformType::Mat4 );
+        u_ssaoFade = bgfx::createUniform( "u_ssaoFade", bgfx::UniformType::Vec4 );
         u_adapt = bgfx::createUniform( "u_adapt", bgfx::UniformType::Vec4 );
         u_fogProjection = bgfx::createUniform( "u_fogProjection", bgfx::UniformType::Vec4 );
         u_fogProjection2 = bgfx::createUniform( "u_fogProjection2", bgfx::UniformType::Vec4 );
@@ -183,7 +185,7 @@ namespace Moonlight
 
     PostProcess::~PostProcess()
     {
-        for( bgfx::UniformHandle* uniform : { &s_input0, &s_input1, &s_hdrColor, &s_bloom, &s_exposure, &s_ldrColor, &u_tonemap, &u_grading, &u_grading2, &u_grading3, &u_exposure, &u_bloom, &u_ssao, &u_ssaoProjection, &u_ssaoScreen, &u_ssaoInvProjection, &u_adapt,
+        for( bgfx::UniformHandle* uniform : { &s_input0, &s_input1, &s_hdrColor, &s_bloom, &s_exposure, &s_ldrColor, &u_tonemap, &u_grading, &u_grading2, &u_grading3, &u_exposure, &u_bloom, &u_ssao, &u_ssaoProjection, &u_ssaoScreen, &u_ssaoInvProjection, &u_ssaoFade, &u_adapt,
             &u_fogProjection, &u_fogProjection2, &u_fogScreen, &u_fogInvView, &u_fogVolume2, &u_fogScatter, &u_fogReproject, &s_fogHistory,
             &u_froxelGrid, &u_froxelDepth, &u_froxelParams, &u_froxelPrevView, &s_froxelRaw, &s_froxelHistory, &s_froxelIn, &s_froxelVolume, &s_taaCurrent, &s_taaHistory, &s_taaDepth, &u_taaParams, &u_taaJitter, &u_taaReproject, &u_graphSceneFilter,
             &s_dof0, &s_dof1, &s_dof2, &s_dof3, &s_dof4, &u_dofLens, &u_dofSplit, &u_dofProjection, &u_dofScreen, &u_dofPass, &u_dofJitter, &s_lut, &s_lutStrip, &u_lut, &u_outline, &u_outlineParams, &u_upscaleParams, &u_upscaleSize, &u_mirrorRect, &u_mirrorTaps, &u_overlayParams, &u_overlayFade, &u_overlayLook, &u_eraPost, &u_grain, &u_lens } )
@@ -250,6 +252,17 @@ namespace Moonlight
         const glm::mat4& projection = InCamera.ProjectionMatrix.GetInternalMatrix();
         const glm::mat4 invProjection = glm::inverse( projection );
 
+        // Fade the occlusion out where one step of the depth buffer is too coarse for the radius
+        // (AmbientOcclusionFade.h). The window depth slope is the projection's own depth coefficient
+        // (near * far / (far - near) for a perspective camera, 1 / (far - near) for an orthographic
+        // one), halved when the clip range is -1..1 because the window range is half as wide.
+        const bool orthographic = InCamera.Projection == ProjectionType::Orthographic;
+        const float depthSlope = std::abs( orthographic ? projection[2][2] : projection[3][2] ) * ( bgfx::getCaps()->homogeneousDepth ? 0.5f : 1.f );
+        const AmbientOcclusionFade fade = MakeAmbientOcclusionFade( settings.AORadius, DepthBufferStep( FrameBuffer::GetDepthFormat() ), depthSlope, orthographic );
+        if( fade.Constant <= 0.f )
+        {
+            return;
+        }
         const bgfx::ViewId aoView = InViews.Allocate( "SSAO" );
         const bgfx::ViewId blurView = InViews.Allocate( "SSAO Blur" );
         const bgfx::ViewId applyView = InViews.Allocate( "SSAO Apply" );
@@ -261,6 +274,7 @@ namespace Moonlight
         const float ssao[4] = { settings.AORadius, settings.AOIntensity, 0.05f, bgfx::getCaps()->originBottomLeft ? 1.f : -1.f };
         const float ssaoProjection[4] = { projection[0][0], projection[1][1], InCamera.Projection == ProjectionType::Orthographic ? 1.f : 0.f, bgfx::getCaps()->homogeneousDepth ? 1.f : 0.f };
         const float ssaoScreen[4] = { 1.f / std::max<float>( InTargets.Width, 1.f ), 1.f / std::max<float>( InTargets.Height, 1.f ), static_cast<float>( InTargets.AOBuffer.Width ), static_cast<float>( InTargets.AOBuffer.Height ) };
+        const float ssaoFade[4] = { fade.Start, fade.End > fade.Start ? 1.f / ( fade.End - fade.Start ) : 0.f, 1.f - fade.Constant, fade.StepScale };
         const uint64_t pointClamp = BGFX_SAMPLER_MIN_POINT | BGFX_SAMPLER_MAG_POINT | BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP;
         // bgfx discards draw state on submit: the filter and upsample need these uniforms too.
         auto setAOState = [&]() {
@@ -268,6 +282,7 @@ namespace Moonlight
             bgfx::setUniform( u_ssaoProjection, ssaoProjection );
             bgfx::setUniform( u_ssaoScreen, ssaoScreen );
             bgfx::setUniform( u_ssaoInvProjection, glm::value_ptr( invProjection ) );
+            bgfx::setUniform( u_ssaoFade, ssaoFade );
         };
 
         SetupFullscreenView( aoView, InTargets.AOBuffer.Buffer, InTargets.AOBuffer.Width, InTargets.AOBuffer.Height );
