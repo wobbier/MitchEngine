@@ -2,6 +2,15 @@
 
 > Shown by Help > What's New, and once by itself whenever this page changes (ED-3). Newest first.
 
+## December 2026: bold UI text
+
+- **Inter Bold** ships with the engine, so `font-weight: bold` in a UI stylesheet (and `<h1>`, `<h2>`, `<b>`) now draws bold; before, it drew the regular weight. Pages that asked for bold all along get a little wider text. To add other faces or weights, put the `.ttf`/`.otf` in your project's `Assets/Fonts`.
+
+## December 2026: stretch
+
+- **Stretch Split** and **Stretch Gathered** (Standard material, under Stretch): Split parts a stretched solid surface's colours into a red, a green and a blue strand that wind round each other (**Stretch Twist**), like a lens focusing each colour somewhere else; it draws the mesh three times. Gathered closes what is drawn out on **Stretch Gather**, a point in the world: the part of the surface **Stretch Gather Reach** ahead of its centre lands on it and everything from **Stretch Gather From** on runs to it in a straight line, so everything gathered at the same point meets there and the colours come back together. From code: `SetStretchSplit( metres, twist )`, `SetStretchGather( amount, point, reach, from )`.
+- **Stretch** (Standard material; 0 = off): draws a surface out toward a point in the world and thins it as it lengthens, the end nearer the point the most, like something falling into a black hole. It is done in the vertex shader, so it works on skinned characters and costs nothing when off. Set it from code each frame with `StandardMaterial::SetStretch( amount, centre, toward )`; **Stretch Gradient** and **Stretch Thinning** shape it. Shadows and outlines are still the unstretched shape's.
+
 ## December 2026: particles fade at the lens
 
 - **Camera Fade Distance** (Particle System > Rendering, metres, 0 = off): particles fade out as they come within this distance of the camera, gone at the lens. A drifting cloud, smoke or snow system no longer puts a particle over the whole screen when one passes through the camera. Works for CPU and GPU systems and for shader graph particles (recompile a graph made before this to get it).

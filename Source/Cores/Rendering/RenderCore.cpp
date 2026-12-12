@@ -679,7 +679,7 @@ void RenderCore::Update( const UpdateContext& inUpdateContext )
         {
             return "IsShell";
         }
-        if( InCommand.SupportsInstancing != InMaterial.SupportsInstancing )
+        if( InCommand.SupportsInstancing != ( InMaterial.SupportsInstancing && ( InMaterial.IsTransparent() || InMaterial.GetChannelDraws() == 1 ) ) )
         {
             return "SupportsInstancing";
         }
@@ -804,7 +804,13 @@ void RenderCore::Update( const UpdateContext& inUpdateContext )
             return false;
         }
         // The level this frame's camera picks must be the one shown, with no crossfade to start.
-        const AABB worldBounds = moved ? geometry->Bounds.Transformed( Matrix4( movedTo ) ) : command.WorldBounds;
+        AABB worldBounds = command.WorldBounds;
+        if( moved )
+        {
+            worldBounds = geometry->Bounds.Transformed( Matrix4( movedTo ) );
+            // (Where the material's vertex shader puts it: a stretched surface reaches further.)
+            material->ExpandBounds( worldBounds );
+        }
         const uint8_t lod = selectLod( geometry, worldBounds );
         const uint8_t shown = std::min<uint8_t>( lod, geometry->GetLodCount() );
         if( mesh.m_lodCrossfade.Shown != lod || command.Lod != shown || command.VertexBufferIdx != geometry->GetVertexBuffer().idx
@@ -1251,8 +1257,13 @@ void RenderCore::Update( const UpdateContext& inUpdateContext )
                         // objects whose pivot leaves the view must still be drawn.
                         // Skinned meshes are bounded by their bones' reach in the current pose.
                         const bool skinned = model.IsSkinned();
-                        const AABB worldBounds = model.HasVertexAnimation() ? model.GetWorldBounds( item.World )
+                        AABB worldBounds = model.HasVertexAnimation() ? model.GetWorldBounds( item.World )
                             : skinned ? model.UpdateSkin( meshMatrix ) : model.MeshReferece->Bounds.Transformed( item.World );
+                        // (Where the material's vertex shader puts it: a stretched surface reaches further.)
+                        if( model.MeshMaterial )
+                        {
+                            model.MeshMaterial->ExpandBounds( worldBounds );
+                        }
                         const bool isVisible = cullBounds( worldBounds, id );
 
                         // Every mesh gathered gets a fresh command, visible or not: shadow passes

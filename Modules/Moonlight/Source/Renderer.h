@@ -802,6 +802,11 @@ private:
     // Set while RenderShell lays the depth down: BindMeshDrawState's depth-only draw then takes a
     // blended material too.
     bool m_shellDepth = false;
+    // A solid mesh whose material draws once for each colour channel (Material::GetChannelDraws:
+    // a split stretch): how many draws it takes, and which of them BindMeshDrawState is binding
+    // (0 red, 1 green, 2 blue; -1: an ordinary draw).
+    int ChannelDraws( const Moonlight::MeshCommand& InMesh, uint64_t InState ) const;
+    int m_channelDraw = -1;
 
     Moonlight::FrameBuffer* EditorCameraBuffer = nullptr;
     // Scene targets for a split screen main camera, whose own buffer stays the full size display.

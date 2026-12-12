@@ -1773,8 +1773,10 @@ void BGFXRenderer::RenderCameraView( Moonlight::CameraData& camera, bool toBackb
         {
             RenderSkinnedMesh( id, mesh, state, prepassView );
         }
-        else if( bgfx::isValid( mesh.PosedVertices ) && mesh.MeshMaterial->SupportsInstancing )
+        else if( mesh.MeshMaterial->SupportsInstancing )
         {
+            // Posed, or drawn once for each colour channel (Material::GetChannelDraws): its
+            // shader still reads the transform from instance data.
             const glm::mat4 instance = InstanceMatrix( mesh );
             RenderMeshInstanced( id, mesh, &instance, 1, state, prepassView );
         }
@@ -3998,6 +4000,14 @@ bgfx::ProgramHandle BGFXRenderer::BindMeshDrawState( const Moonlight::MeshComman
 
     // Render states.
     state = material.GetRenderState( state );
+    // One of a split surface's channel draws (ChannelDraws): that colour only, and no prepass,
+    // whose depth would be the three shapes' together.
+    if( m_channelDraw >= 0 )
+    {
+        constexpr uint64_t kChannel[3] = { BGFX_STATE_WRITE_R, BGFX_STATE_WRITE_G, BGFX_STATE_WRITE_B };
+        state = ( state & ~( BGFX_STATE_WRITE_RGB | BGFX_STATE_WRITE_A ) ) | kChannel[m_channelDraw];
+        InPrepassView = UINT16_MAX;
+    }
     if( !m_lighting.BackfaceCulling ) state &= ~BGFX_STATE_CULL_MASK;
     if( m_lighting.Wireframe )
     {
@@ -4068,9 +4078,16 @@ bgfx::ProgramHandle BGFXRenderer::BindMeshDrawState( const Moonlight::MeshComman
             // goes on now (and again below, after the renderer's other bindings, as always). A
             // material's own program may read its uniforms in either stage, so it always does.
             bgfx::setUniform( u_eraParams, m_lighting.EraParams );
+            // And places them by the material's stretch (StandardMaterial::Stretch). Use() binds
+            // that too, so it is one or the other: bgfx's debug build is fatal on a uniform set
+            // twice in one draw.
             if( drops || !standard )
             {
                 material.Use();
+            }
+            else
+            {
+                material.BindVertexState();
             }
             bgfx::setState( ( state & ~( BGFX_STATE_WRITE_RGB | BGFX_STATE_WRITE_A | BGFX_STATE_DEPTH_TEST_MASK | BGFX_STATE_BLEND_MASK ) ) | BGFX_STATE_WRITE_Z | BGFX_STATE_DEPTH_TEST_LESS );
             const uint8_t discard = InDepthOnly ? BGFX_DISCARD_ALL : BGFX_DISCARD_NONE;
@@ -4131,7 +4148,10 @@ bgfx::ProgramHandle BGFXRenderer::BindMeshDrawState( const Moonlight::MeshComman
     BindLighting();
     m_lighting.FogForward[1] = 0.f;
 
+    // (Use binds the vertex state for this channel draw, when it is one: once a draw.)
+    material.SetChannelDraw( m_channelDraw );
     material.Use();
+    material.SetChannelDraw( -1 );
 
     bgfx::setState( state );
 
@@ -4413,10 +4433,27 @@ void BGFXRenderer::RenderSkinnedMesh( bgfx::ViewId id, const Moonlight::MeshComm
 
     // Materials without a skinned program draw the bind pose.
     const bool skinned = bgfx::isValid( mesh.MeshMaterial->GetSkinnedProgram() ) && bgfx::isValid( mesh.SingleMesh->GetSkinBuffer() );
-    bgfx::setInstanceDataBuffer( &idb );
-    const bgfx::ProgramHandle program = BindMeshDrawState( mesh, state, InPrepassView, skinned );
-    SubmitMeshDraw( id, program );
-    CountTriangles( id, mesh );
+    const int draws = ChannelDraws( mesh, state );
+    for( int draw = 0; draw < draws; ++draw )
+    {
+        m_channelDraw = draws > 1 ? draw : -1;
+        bgfx::setInstanceDataBuffer( &idb );
+        const bgfx::ProgramHandle program = BindMeshDrawState( mesh, state, InPrepassView, skinned );
+        SubmitMeshDraw( id, program );
+        CountTriangles( id, mesh );
+    }
+    m_channelDraw = -1;
+}
+
+
+int BGFXRenderer::ChannelDraws( const Moonlight::MeshCommand& InMesh, uint64_t InState ) const
+{
+    // Solid surfaces only: a blended one draws once, as do the wireframe and the shell's depth.
+    if( m_lighting.Wireframe || m_shellDepth || ( InMesh.MeshMaterial->GetRenderState( InState ) & BGFX_STATE_BLEND_MASK ) != 0 )
+    {
+        return 1;
+    }
+    return std::clamp( InMesh.MeshMaterial->GetChannelDraws(), 1, 3 );
 }
 
 
@@ -4551,11 +4588,18 @@ void BGFXRenderer::RenderMeshInstanced( bgfx::ViewId id, const Moonlight::MeshCo
         std::memcpy( idb.data, transforms + offset, (size_t)available * kInstanceStride );
 
         // The instance data first: a depth prepass submit inside BindMeshDrawState shares it.
-        bgfx::setInstanceDataBuffer( &idb );
-        bgfx::ProgramHandle program = BindMeshDrawState( representative, state, InPrepassView, false, available );
+        // (Once for each colour channel when the material's surface is split.)
+        const int draws = ChannelDraws( representative, state );
+        for( int draw = 0; draw < draws; ++draw )
+        {
+            m_channelDraw = draws > 1 ? draw : -1;
+            bgfx::setInstanceDataBuffer( &idb );
+            bgfx::ProgramHandle program = BindMeshDrawState( representative, state, InPrepassView, false, available );
 
-        SubmitMeshDraw( id, program );
-        CountTriangles( id, representative, available );
+            SubmitMeshDraw( id, program );
+            CountTriangles( id, representative, available );
+        }
+        m_channelDraw = -1;
 
         offset += available;
         remaining -= available;
@@ -4837,7 +4881,8 @@ void Moonlight::FillMeshCommand( MeshCommand& OutCommand, MeshData* InMesh, cons
     {
         OutCommand.IsTransparent = InMaterial->IsTransparent();
         OutCommand.IsShell = OutCommand.IsTransparent && InMaterial->IsShell();
-        OutCommand.SupportsInstancing = InMaterial->SupportsInstancing;
+        // (A solid surface drawn once for each colour channel is drawn on its own.)
+        OutCommand.SupportsInstancing = InMaterial->SupportsInstancing && ( OutCommand.IsTransparent || InMaterial->GetChannelDraws() == 1 );
         OutCommand.BatchKey = InMaterial->GetInstanceBatchKey();
         OutCommand.AlphaCutoff = InMaterial->GetAlphaCutoff();
         OutCommand.CustomShadow = bgfx::isValid( InMaterial->GetShadowProgram( false ) );

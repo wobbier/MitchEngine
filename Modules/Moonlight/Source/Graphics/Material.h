@@ -7,6 +7,7 @@
 
 #include "Math/Vector3.h"
 #include "Math/Vector2.h"
+#include "Math/Bounds.h"
 #include "ShaderCommand.h"
 #include "MaterialDetail.h"
 #include "MaterialRevision.h"
@@ -259,6 +260,8 @@ namespace Moonlight
         // CoverTexture: the textures the covered slots save and restore (null slots aren't covered).
         std::vector<std::shared_ptr<Texture>> m_coveredTextures;
         uint32_t m_coveredMask = 0;
+        // SetChannelDraw's.
+        int m_channelDraw = -1;
         std::string TypeName;
         MaterialRevision m_revision;
     public:
@@ -289,6 +292,34 @@ namespace Moonlight
         virtual bgfx::ProgramHandle GetDepthPrepassProgram( bool InSkinned )
         {
             return BGFX_INVALID_HANDLE;
+        }
+        // What the vertex shader reads to place the surface (StandardMaterial's stretch): bound
+        // before the depth prepass's draw as well as the colour draw's, so both rasterize the same
+        // surface. Use() binds it too. InChannel: which of GetChannelDraws' draws, or -1.
+        virtual void BindVertexState( int /*InChannel*/ = -1 )
+        {
+        }
+        // How many times a solid surface of this material is drawn: once, or three times, one
+        // colour channel each (red, green, blue), when its vertex shader places each channel
+        // somewhere else (StandardMaterial's split stretch). The renderer draws those without a
+        // depth prepass and binds each with BindVertexState( channel ).
+        virtual int GetChannelDraws() const
+        {
+            return 1;
+        }
+        // Which of those draws the next Use() is for (-1: an ordinary draw), set by the renderer
+        // round the call: Use() binds the vertex state for it.
+        void SetChannelDraw( int InChannel )
+        {
+            m_channelDraw = InChannel;
+        }
+        int GetChannelDraw() const
+        {
+            return m_channelDraw;
+        }
+        // Grows a mesh's world-space bounds to hold it as the vertex shader places it, for culling.
+        virtual void ExpandBounds( AABB& /*ioWorldBounds*/ ) const
+        {
         }
         // Binds GetShadowProgram's uniforms and textures (the renderer binds none for it).
         virtual void UseShadowCaster()
