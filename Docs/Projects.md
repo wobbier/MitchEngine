@@ -154,7 +154,7 @@ The first run of a generate script also configures the third-party headers
 configurations, the Player and the tests in the game and server ones (no UWP: that ships from a
 game's own entry point). Havana is the solution's startup project (Sharpmake's Visual Studio
 generator allows one), so in the game configurations pick the Player before F5. Havana links no game module there (`ME_GAME_MODULE` is off, so
-`EditorApp.h` skips the game's `ComponentRegistry.h`). Builds land in the checkout's
+`EditorApp.cpp` skips the game's `ComponentRegistry.h`, the one editor file that includes it). Builds land in the checkout's
 `.build/<config>/`, and their engine is the checkout itself ([Which engine](#which-engine)).
 On Windows, the engine's solution finds the newest .NET 8 host pack (`<dotnet>/packs/Microsoft.NETCore.App.Host.win-x64`)
 and FMOD's default install on its own (a game's `Game.sharpmake.cs` still names its own); the
