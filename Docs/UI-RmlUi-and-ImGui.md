@@ -76,6 +76,7 @@ A `UIDocument` on an entity that also has a `UISurface` shows on that entity's m
   - Keys typed on the keyboard are not changed by any of this: they go to RmlUi as before.
 - Text scales through dp units (`SetTextScale`, the context's density-independent pixel ratio; `ui-set-text-scale`).
 - `SetLanguage( "es" )` loads `Assets/UI/Strings/es.json` and reloads documents; exact-match keys translate through `TranslateString`. Extra glyph coverage loads from `Assets/Fonts/Fallback/`.
+- **Fonts and weights.** The engine ships Inter in Regular and Bold (`Assets/Fonts/Inter-Regular.ttf`, the fallback face, and `Inter-Bold.ttf`), so `font-weight: bold` draws a real bold. RmlUi does not synthesise weights: a weight with no face for it falls back to the nearest one loaded, silently. Every `.ttf`/`.otf` directly in `Assets/Fonts` (engine or project) is loaded at start-up and named in RCSS by its family name; another weight of a family is one more file there.
 - The UI's requested cursor applies through SDL. The RmlUi debugger toggles on **F7** outside retail.
 - **Alt+Z** hides the whole UI for screenshots, in every build including Retail (`RmlUiCore::SetUIHidden` / `IsUIHidden`). Hidden documents and overlays keep updating (models, animations) but draw nothing and take no mouse, key or gamepad input; Alt+Z again or Escape shows them. The flag survives scene changes. The Escape that restores the UI also reaches the game (a controller reading `Input::WasKeyPressed` still acts on it).
 
