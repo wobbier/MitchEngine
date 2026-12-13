@@ -99,7 +99,7 @@ Presets are data in the profiles files (`QualityPresets`, engine file first, the
 
 ## In documents
 
-The stock options menu (`Engine/Assets/UI/Options/Options.rml`) and any other RmlUi document change settings with inline actions (`setting:`, `setting-step:`, `setting-toggle:`, `rebind:`, `reset-settings`) and show them with `data-setting-*` attributes; see `Docs/UI-RmlUi-and-ImGui.md`. `GetRevision()` counts changes, so documents only refresh when something changed.
+The stock options menu (`Engine/Assets/UI/Options/Options.rml`) and any other RmlUi document change settings with inline actions (`setting:`, `setting-step:`, `setting-toggle:`, `setting-cycle:<key>|a,b,c` (the entry after the current value, wrapping; the first when the current value isn't listed, so one row per setting can step through its choices on Accept), `rebind:`, `reset-settings`) and show them with `data-setting-*` attributes; see `Docs/UI-RmlUi-and-ImGui.md`. A list of choices that opens as its own focus scope marks itself (or each choice) `data-focus-selected`: the selected choice then also carries `autofocus`, so the scope lands on the current value (generated `data-options` lists included). `GetRevision()` counts changes, so documents only refresh when something changed.
 
 ## C#
 

@@ -248,7 +248,8 @@ namespace
 
     // A scrolling box that tells a view model where it is scrolled to, so the model can hold
     // only the rows in view (a long list as a window of rows): `top` and `height` name the
-    // model's values for the scroll offset and the box's own height, both in dp.
+    // model's values for the scroll offset and the box's own height, both in dp. `scroll-to`
+    // names a value the script sets to move the view (see ApplyScrollRequest).
     class ScrollViewElement final
         : public Rml::Element
     {
@@ -259,6 +260,67 @@ namespace
         }
 
     protected:
+        // The script's jump: a scroll-to value of 0 or more is an offset in dp. It is taken (the
+        // value goes back to -1) and applied one update later, once the rows the script bound for
+        // it have been laid out. If the focus was inside the box, it moves to the box's visible
+        // autofocus element: a windowed list's focused slot may now hold another item.
+        void ApplyScrollRequest( RmlUiCore& InUi, const std::string& InModel, float InRatio )
+        {
+            const std::string key = GetAttribute<Rml::String>( "scroll-to", "" );
+            if( key.empty() )
+            {
+                return;
+            }
+            if( m_scrollWait > 0 && --m_scrollWait == 0 )
+            {
+                SetScrollTop( m_scrollTarget * InRatio );
+                Rml::Context* context = GetContext();
+                Rml::Element* focus = context ? context->GetFocusElement() : nullptr;
+                bool inside = false;
+                for( Rml::Element* element = focus; element != nullptr && !inside; element = element->GetParentNode() )
+                {
+                    inside = element == this;
+                }
+                if( inside && focus != this )
+                {
+                    if( Rml::Element* marked = FindAutofocus( *this ) )
+                    {
+                        marked->Focus( true );
+                    }
+                }
+            }
+            const double request = InUi.ModelGetNumber( InModel, key );
+            if( request >= 0.0 )
+            {
+                m_scrollTarget = static_cast<float>( request );
+                m_scrollWait = 2;
+                InUi.ModelSetNumber( InModel, key, -1.0 );
+            }
+        }
+
+
+        static Rml::Element* FindAutofocus( Rml::Element& InParent )
+        {
+            for( int index = 0; index < InParent.GetNumChildren(); ++index )
+            {
+                Rml::Element* child = InParent.GetChild( index );
+                if( child == nullptr || !child->IsVisible() )
+                {
+                    continue;
+                }
+                if( child->HasAttribute( "autofocus" ) )
+                {
+                    return child;
+                }
+                if( Rml::Element* found = FindAutofocus( *child ) )
+                {
+                    return found;
+                }
+            }
+            return nullptr;
+        }
+
+
         void OnUpdate() override
         {
             Rml::Element::OnUpdate();
@@ -270,6 +332,7 @@ namespace
                 return;
             }
             const float ratio = std::max( context->GetDensityIndependentPixelRatio(), 0.01f );
+            ApplyScrollRequest( *ui, model, ratio );
             const float top = GetScrollTop() / ratio;
             const float height = GetClientHeight() / ratio;
             const std::string topKey = GetAttribute<Rml::String>( "top", "" );
@@ -289,6 +352,9 @@ namespace
     private:
         float m_top = -1.f;
         float m_height = -1.f;
+        // A taken scroll-to request and the updates left before it applies (0: none).
+        float m_scrollTarget = 0.f;
+        int m_scrollWait = 0;
     };
 }
 

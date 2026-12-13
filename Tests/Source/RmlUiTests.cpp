@@ -5,8 +5,11 @@
 
 #include "Components/UI/UISurface.h"
 #include "UI/Rml/RmlInterfaces.h"
+#include "UI/Rml/RmlNavigation.h"
 #include "UI/Rml/RmlRenderInterface.h"
 #include "UI/Rml/RmlScriptModels.h"
+#include "UI/Rml/RmlSettings.h"
+#include "Engine/PlayerSettings.h"
 #include "UI/Rml/RmlTextWarmup.h"
 #include "JSON.h"
 #include <RmlUi/Core.h>
@@ -355,6 +358,468 @@ TEST_CASE( "RmlUi: one script model feeds the screen's context and a surface's, 
     models.Forget( surface );
     Rml::RemoveContext( "surface-test" );
     screenDocument->Close();
+    rml.Frame();
+}
+
+
+namespace RmlUiTest
+{
+    // A document for the focus-scope cases: focusable .item rows 30px tall, in Inter.
+    Rml::ElementDocument* LoadNavDocument( NoopRml& InRml, const std::string& InBody, const std::string& InStyle = {} )
+    {
+        const std::string source = "<rml><head><style>"
+            "body { font-family: Inter; font-size: 16px; width: 100%; height: 100%; }"
+            ".item { display: block; height: 30px; tab-index: auto; focus: auto; }"
+            "input { display: block; width: 200px; height: 30px; tab-index: auto; focus: auto; }"
+            + InStyle + "</style></head><body>" + InBody + "</body></rml>";
+        Rml::ElementDocument* document = InRml.Context->LoadDocumentFromMemory( source );
+        REQUIRE( document != nullptr );
+        document->Show( Rml::ModalFlag::None, Rml::FocusFlag::None );
+        InRml.Frame();
+        return document;
+    }
+
+
+    std::string FocusedId( NoopRml& InRml )
+    {
+        Rml::Element* focus = InRml.Context->GetFocusElement();
+        return focus != nullptr ? focus->GetId() : std::string();
+    }
+
+
+    // Counts the events it hears.
+    struct EventCounter final : Rml::EventListener
+    {
+        void ProcessEvent( Rml::Event& ) final { ++Count; }
+        int Count = 0;
+    };
+}
+
+
+TEST_CASE( "RmlNavigation: a scope goes in document order across a scroll container, scrolling it, and wraps" )
+{
+    RmlUiTest::NoopRml rml;
+    RmlNavigation navigation;
+    Rml::ElementDocument* document = RmlUiTest::LoadNavDocument( rml,
+        "<div nav-scope id=\"menu\">"
+        "<div class=\"item\" id=\"a\">A</div>"
+        "<div id=\"list\"><div class=\"item\" id=\"b\">B</div><div class=\"item\" id=\"c\">C</div>"
+        "<div class=\"item\" id=\"d\">D</div><div class=\"item\" id=\"e\">E</div></div>"
+        "<div id=\"row\"><div class=\"item side\" id=\"y\">Y</div><div class=\"item side\" id=\"z\">Z</div></div>"
+        "</div>",
+        // nav: auto, so RmlUi's own spatial navigation would take Left from Z to Y beside it.
+        "#list { overflow-y: auto; height: 60px; } .item { nav: auto; } .side { display: inline-block; width: 100px; }" );
+
+    CHECK( RmlNavigation::FindActiveScope( *rml.Context ) == document->GetElementById( "menu" ) );
+    // Nothing focused: the first press lands on the first row.
+    CHECK( navigation.HandleKey( *rml.Context, RmlNavKey::Down ) );
+    CHECK( RmlUiTest::FocusedId( rml ) == "a" );
+    const char* order[] = { "b", "c", "d", "e", "y", "z", "a" };
+    for( const char* id : order )
+    {
+        CHECK( navigation.HandleKey( *rml.Context, RmlNavKey::Down ) );
+        rml.Frame();
+        CHECK( RmlUiTest::FocusedId( rml ) == id );
+        if( std::string( id ) == "e" )
+        {
+            // The last row of the scrolling list was scrolled into view.
+            CHECK( document->GetElementById( "list" )->GetScrollTop() > 0.f );
+        }
+    }
+    // Up from the first wraps to the last; Left and Right never move the focus.
+    CHECK( navigation.HandleKey( *rml.Context, RmlNavKey::Up ) );
+    CHECK( RmlUiTest::FocusedId( rml ) == "z" );
+    CHECK( navigation.HandleKey( *rml.Context, RmlNavKey::Left ) );
+    CHECK( navigation.HandleKey( *rml.Context, RmlNavKey::Right ) );
+    CHECK( RmlUiTest::FocusedId( rml ) == "z" );
+
+    // nowrap stops at the ends.
+    document->GetElementById( "menu" )->SetAttribute( "nav-scope", "nowrap" );
+    CHECK( navigation.HandleKey( *rml.Context, RmlNavKey::Down ) );
+    CHECK( RmlUiTest::FocusedId( rml ) == "z" );
+    document->GetElementById( "a" )->Focus();
+    CHECK( navigation.HandleKey( *rml.Context, RmlNavKey::Up ) );
+    CHECK( RmlUiTest::FocusedId( rml ) == "a" );
+    CHECK( navigation.HandleKey( *rml.Context, RmlNavKey::Down ) );
+    CHECK( RmlUiTest::FocusedId( rml ) == "b" );
+    document->Close();
+    rml.Frame();
+}
+
+
+TEST_CASE( "RmlNavigation: a document with no scope is left to RmlUi" )
+{
+    RmlUiTest::NoopRml rml;
+    RmlNavigation navigation;
+    Rml::ElementDocument* document = RmlUiTest::LoadNavDocument( rml,
+        "<div class=\"item\" id=\"a\">A</div><div class=\"item\" id=\"b\">B</div>" );
+    CHECK( RmlNavigation::FindActiveScope( *rml.Context ) == nullptr );
+    CHECK_FALSE( navigation.HandleKey( *rml.Context, RmlNavKey::Down ) );
+    CHECK_FALSE( navigation.HandleKey( *rml.Context, RmlNavKey::Accept ) );
+    CHECK_FALSE( navigation.Land( *rml.Context ) );
+    const Rml::Element* focus = rml.Context->GetFocusElement();
+    CHECK( RmlUiTest::FocusedId( rml ) != "a" );
+    // And the settle step leaves its focus alone.
+    navigation.NoteNavigationInput( *rml.Context );
+    navigation.Settle( *rml.Context );
+    CHECK( rml.Context->GetFocusElement() == focus );
+    document->Close();
+    rml.Frame();
+}
+
+
+TEST_CASE( "RmlNavigation: the last visible scope holds the focus, and the topmost document decides" )
+{
+    RmlUiTest::NoopRml rml;
+    RmlNavigation navigation;
+    Rml::ElementDocument* document = RmlUiTest::LoadNavDocument( rml,
+        "<div nav-scope id=\"menu\"><div class=\"item\" id=\"m1\">M1</div><div class=\"item\" id=\"m2\">M2</div></div>"
+        "<div nav-scope id=\"panel\"><div class=\"item\" id=\"p1\">P1</div><div class=\"item\" id=\"p2\">P2</div></div>" );
+    CHECK( RmlNavigation::FindActiveScope( *rml.Context ) == document->GetElementById( "panel" ) );
+
+    // Focus left in the menu: the press lands in the panel, and the panel wraps on itself.
+    document->GetElementById( "m2" )->Focus();
+    CHECK( navigation.HandleKey( *rml.Context, RmlNavKey::Down ) );
+    CHECK( RmlUiTest::FocusedId( rml ) == "p1" );
+    CHECK( navigation.HandleKey( *rml.Context, RmlNavKey::Down ) );
+    CHECK( navigation.HandleKey( *rml.Context, RmlNavKey::Down ) );
+    CHECK( RmlUiTest::FocusedId( rml ) == "p1" );
+    // Accept outside the scope lands too, and clicks nothing.
+    RmlUiTest::EventCounter clicks;
+    document->GetElementById( "m1" )->AddEventListener( Rml::EventId::Click, &clicks );
+    document->GetElementById( "p1" )->AddEventListener( Rml::EventId::Click, &clicks );
+    document->GetElementById( "m1" )->Focus();
+    CHECK( navigation.HandleKey( *rml.Context, RmlNavKey::Accept ) );
+    CHECK( RmlUiTest::FocusedId( rml ) == "p1" );
+    CHECK( clicks.Count == 0 );
+    // In the scope, Accept clicks.
+    CHECK( navigation.HandleKey( *rml.Context, RmlNavKey::Accept ) );
+    CHECK( clicks.Count == 1 );
+    document->GetElementById( "m1" )->RemoveEventListener( Rml::EventId::Click, &clicks );
+    document->GetElementById( "p1" )->RemoveEventListener( Rml::EventId::Click, &clicks );
+
+    // The panel hidden: the menu is the scope again.
+    document->GetElementById( "panel" )->SetProperty( "display", "none" );
+    rml.Frame();
+    CHECK( RmlNavigation::FindActiveScope( *rml.Context ) == document->GetElementById( "menu" ) );
+
+    // A document on top with something to focus and no scope: no scope applies.
+    Rml::ElementDocument* dialog = RmlUiTest::LoadNavDocument( rml, "<div class=\"item\" id=\"ok\">OK</div>" );
+    dialog->SetProperty( "z-index", "10" );
+    rml.Frame();
+    CHECK( RmlNavigation::FindActiveScope( *rml.Context ) == nullptr );
+    // One with nothing to focus (a HUD) is passed over.
+    dialog->GetElementById( "ok" )->SetProperty( "display", "none" );
+    rml.Frame();
+    CHECK( RmlNavigation::FindActiveScope( *rml.Context ) == document->GetElementById( "menu" ) );
+    dialog->Close();
+    document->Close();
+    rml.Frame();
+}
+
+
+TEST_CASE( "RmlNavigation: a text field outside the scope keeps its caret keys and its focus while typed in" )
+{
+    RmlUiTest::NoopRml rml;
+    RmlNavigation navigation;
+    Rml::ElementDocument* document = RmlUiTest::LoadNavDocument( rml,
+        "<input type=\"text\" id=\"search\" value=\"abc\"/>"
+        "<div nav-scope id=\"menu\"><div class=\"item\" id=\"m1\">M1</div><div class=\"item\" id=\"m2\">M2</div></div>" );
+    // The pointer put the focus in the field.
+    document->GetElementById( "search" )->Focus();
+    navigation.NoteOtherInput();
+    // Left and Right are the caret's, Return the field's own, and the settle step leaves it be.
+    CHECK( navigation.HandleKey( *rml.Context, RmlNavKey::Left ) );
+    CHECK( RmlUiTest::FocusedId( rml ) == "search" );
+    navigation.Settle( *rml.Context );
+    CHECK( RmlUiTest::FocusedId( rml ) == "search" );
+    RmlUiTest::EventCounter clicks;
+    document->GetElementById( "m1" )->AddEventListener( Rml::EventId::Click, &clicks );
+    CHECK( navigation.HandleKey( *rml.Context, RmlNavKey::Accept ) );
+    navigation.Settle( *rml.Context );
+    CHECK( RmlUiTest::FocusedId( rml ) == "search" );
+    CHECK( clicks.Count == 0 );
+    document->GetElementById( "m1" )->RemoveEventListener( Rml::EventId::Click, &clicks );
+    // Down leaves the field for the scope.
+    CHECK( navigation.HandleKey( *rml.Context, RmlNavKey::Down ) );
+    CHECK( RmlUiTest::FocusedId( rml ) == "m1" );
+    // A field that is hidden under the focus does not keep it: the scope takes it back.
+    document->GetElementById( "search" )->Focus();
+    document->GetElementById( "search" )->SetProperty( "display", "none" );
+    rml.Frame();
+    navigation.NoteNavigationInput( *rml.Context );
+    navigation.Settle( *rml.Context );
+    CHECK( RmlUiTest::FocusedId( rml ) == "m1" );
+    document->Close();
+    rml.Frame();
+}
+
+
+TEST_CASE( "RmlNavigation: a data-if card and data-attrif-nav-scope list; focus settles back on the row it left" )
+{
+    RmlUiTest::NoopRml rml;
+    RmlNavigation navigation;
+    bool card = false;
+    Rml::DataModelConstructor constructor = rml.Context->CreateDataModel( "navtest" );
+    REQUIRE( static_cast<bool>( constructor.GetModelHandle() ) );
+    constructor.Bind( "card", &card );
+    Rml::DataModelHandle handle = constructor.GetModelHandle();
+
+    Rml::ElementDocument* document = RmlUiTest::LoadNavDocument( rml,
+        "<div data-model=\"navtest\">"
+        "<div id=\"list\" data-attrif-nav-scope=\"!card\">"
+        "<div class=\"item\" id=\"r1\">1</div><div class=\"item\" id=\"r2\">2</div><div class=\"item\" id=\"r3\">3</div></div>"
+        "<div id=\"card\" data-if=\"card\" nav-scope><input type=\"text\" id=\"name\"/>"
+        "<div class=\"item\" id=\"play\">PLAY</div><div class=\"item\" id=\"back\">BACK</div></div>"
+        "</div>" );
+    CHECK( document->GetElementById( "list" )->HasAttribute( "nav-scope" ) );
+    CHECK( RmlNavigation::FindActiveScope( *rml.Context ) == document->GetElementById( "list" ) );
+    CHECK( navigation.HandleKey( *rml.Context, RmlNavKey::Down ) );   // lands on r1
+    CHECK( navigation.HandleKey( *rml.Context, RmlNavKey::Down ) );
+    CHECK( navigation.HandleKey( *rml.Context, RmlNavKey::Down ) );
+    CHECK( RmlUiTest::FocusedId( rml ) == "r3" );
+
+    // The card opens (the row's click would set the model): the list is no longer a scope, the
+    // card is, and the settle step lands in it, past the text field.
+    card = true;
+    handle.DirtyVariable( "card" );
+    rml.Frame();
+    CHECK_FALSE( document->GetElementById( "list" )->HasAttribute( "nav-scope" ) );
+    CHECK( RmlNavigation::FindActiveScope( *rml.Context ) == document->GetElementById( "card" ) );
+    navigation.Settle( *rml.Context );
+    CHECK( RmlUiTest::FocusedId( rml ) == "play" );
+    // A press lands nowhere new: it moves.
+    CHECK( navigation.HandleKey( *rml.Context, RmlNavKey::Down ) );
+    CHECK( RmlUiTest::FocusedId( rml ) == "back" );
+
+    // The card closes: the focus is left on its hidden button, and settles on the row it left.
+    card = false;
+    handle.DirtyVariable( "card" );
+    rml.Frame();
+    CHECK( RmlUiTest::FocusedId( rml ) == "back" );
+    navigation.Settle( *rml.Context );
+    CHECK( RmlUiTest::FocusedId( rml ) == "r3" );
+
+    // Opened again, the card lands on the row it was left on (data-if keeps its elements; a
+    // card that should open on PLAY every time marks it autofocus). A pointer user's focus is
+    // not moved: the next press lands instead.
+    card = true;
+    handle.DirtyVariable( "card" );
+    rml.Frame();
+    navigation.Settle( *rml.Context );
+    CHECK( RmlUiTest::FocusedId( rml ) == "back" );
+    navigation.NoteOtherInput();
+    card = false;
+    handle.DirtyVariable( "card" );
+    rml.Frame();
+    navigation.Settle( *rml.Context );
+    CHECK( RmlUiTest::FocusedId( rml ) == "back" );
+    CHECK( navigation.HandleKey( *rml.Context, RmlNavKey::Down ) );
+    CHECK( RmlUiTest::FocusedId( rml ) == "r3" );
+
+    // An autofocus row wins the landing over the remembered one.
+    document->GetElementById( "r2" )->SetAttribute( "autofocus", "" );
+    CHECK( navigation.Land( *rml.Context ) );
+    CHECK( RmlUiTest::FocusedId( rml ) == "r2" );
+    document->Close();
+    rml.Frame();
+    rml.Context->RemoveDataModel( "navtest" );
+}
+
+
+TEST_CASE( "RmlNavigation: nav-order=\"position\" goes by place on screen, not document order" )
+{
+    RmlUiTest::NoopRml rml;
+    RmlNavigation navigation;
+    // Slots of a windowed list, recycled out of row order.
+    Rml::ElementDocument* document = RmlUiTest::LoadNavDocument( rml,
+        "<div nav-scope id=\"menu\"><div id=\"window\" nav-order=\"position\">"
+        "<div class=\"item slot\" id=\"third\" style=\"top: 60px;\">3</div>"
+        "<div class=\"item slot\" id=\"first\" style=\"top: 0px;\">1</div>"
+        "<div class=\"item slot\" id=\"second\" style=\"top: 30px;\">2</div>"
+        "</div><div class=\"item\" id=\"after\">after</div></div>",
+        "#window { position: relative; height: 90px; } .slot { position: absolute; left: 0px; width: 100px; }" );
+    const std::vector<Rml::Element*> elements = RmlNavigation::GetScopeElements( *document->GetElementById( "menu" ) );
+    REQUIRE( elements.size() == 4 );
+    CHECK( elements[0]->GetId() == "first" );
+    CHECK( elements[1]->GetId() == "second" );
+    CHECK( elements[2]->GetId() == "third" );
+    CHECK( elements[3]->GetId() == "after" );
+    CHECK( navigation.HandleKey( *rml.Context, RmlNavKey::Down ) );
+    CHECK( RmlUiTest::FocusedId( rml ) == "first" );
+    CHECK( navigation.HandleKey( *rml.Context, RmlNavKey::Down ) );
+    CHECK( RmlUiTest::FocusedId( rml ) == "second" );
+    document->Close();
+    rml.Frame();
+}
+
+
+TEST_CASE( "RmlNavigation: navigating one context does not settle the focus in another (each surface its own)" )
+{
+    RmlUiTest::NoopRml rml;
+    RmlNavigation navigation;
+    Rml::Context* surface = Rml::CreateContext( "nav-surface", Rml::Vector2i( 640, 400 ) );
+    REQUIRE( surface != nullptr );
+    const char* source = "<rml><head><style>body { font-family: Inter; } .item { display: block; height: 30px; tab-index: auto; focus: auto; }</style></head>"
+        "<body><div nav-scope><div class=\"item\" id=\"s1\">S1</div></div></body></rml>";
+    Rml::ElementDocument* surfaceDocument = surface->LoadDocumentFromMemory( source );
+    REQUIRE( surfaceDocument != nullptr );
+    surfaceDocument->Show( Rml::ModalFlag::None, Rml::FocusFlag::None );
+    surface->Update();
+    Rml::ElementDocument* document = RmlUiTest::LoadNavDocument( rml, "<div nav-scope><div class=\"item\" id=\"a\">A</div></div>" );
+
+    CHECK( navigation.HandleKey( *rml.Context, RmlNavKey::Down ) );
+    CHECK( RmlUiTest::FocusedId( rml ) == "a" );
+    navigation.Settle( *surface );
+    Rml::Element* surfaceFocus = surface->GetFocusElement();
+    CHECK( ( surfaceFocus == nullptr || surfaceFocus->GetId() != "s1" ) );
+    // Navigating the surface does settle it; the pointer anywhere stops both.
+    navigation.NoteNavigationInput( *surface );
+    navigation.Settle( *surface );
+    CHECK( surface->GetFocusElement() == surfaceDocument->GetElementById( "s1" ) );
+    navigation.NoteOtherInput();
+    CHECK_FALSE( navigation.WasLastInputNavigation( *rml.Context ) );
+    CHECK_FALSE( navigation.WasLastInputNavigation( *surface ) );
+
+    navigation.Forget( surface );
+    surfaceDocument->Close();
+    surface->Update();
+    Rml::RemoveContext( "nav-surface" );
+    document->Close();
+    rml.Frame();
+}
+
+
+TEST_CASE( "RmlNavigation: nav-adjust grabs a range input with Accept, Up/Down change it, Left nudges it, Back lets go (ME-496)" )
+{
+    RmlUiTest::NoopRml rml;
+    RmlNavigation navigation;
+    Rml::ElementDocument* document = RmlUiTest::LoadNavDocument( rml,
+        "<div nav-scope id=\"menu\"><div class=\"item\" id=\"top\">top</div>"
+        "<input type=\"range\" id=\"volume\" nav-adjust min=\"0\" max=\"10\" step=\"1\" value=\"5\"/>"
+        "<div class=\"item\" id=\"bottom\">bottom</div></div>" );
+    Rml::Element* volume = document->GetElementById( "volume" );
+    const auto value = [volume]() { return volume->GetAttribute<float>( "value", -1.f ); };
+    // Each step sends the change event that data-value and data-event-change hear.
+    RmlUiTest::EventCounter changes;
+    volume->AddEventListener( Rml::EventId::Change, &changes );
+    CHECK( navigation.HandleKey( *rml.Context, RmlNavKey::Down ) );   // lands on top
+    CHECK( navigation.HandleKey( *rml.Context, RmlNavKey::Down ) );
+    CHECK( RmlUiTest::FocusedId( rml ) == "volume" );
+
+    // Accept, Down, Down, Accept: two steps down, and the focus never moved.
+    CHECK( navigation.HandleKey( *rml.Context, RmlNavKey::Accept ) );
+    CHECK( navigation.GetAdjusting( *rml.Context ) == volume );
+    CHECK( volume->IsPseudoClassSet( "adjusting" ) );
+    CHECK( navigation.HandleKey( *rml.Context, RmlNavKey::Down ) );
+    CHECK( navigation.HandleKey( *rml.Context, RmlNavKey::Down ) );
+    CHECK( value() == doctest::Approx( 3.f ) );
+    CHECK( changes.Count == 2 );
+    CHECK( RmlUiTest::FocusedId( rml ) == "volume" );
+    CHECK( navigation.HandleKey( *rml.Context, RmlNavKey::Accept ) );
+    CHECK( navigation.GetAdjusting( *rml.Context ) == nullptr );
+    CHECK_FALSE( volume->IsPseudoClassSet( "adjusting" ) );
+    CHECK( value() == doctest::Approx( 3.f ) );
+
+    // Left nudges without the mode; the value stops at its ends.
+    CHECK( navigation.HandleKey( *rml.Context, RmlNavKey::Left ) );
+    CHECK( value() == doctest::Approx( 2.f ) );
+    CHECK( navigation.GetAdjusting( *rml.Context ) == nullptr );
+    CHECK( navigation.HandleKey( *rml.Context, RmlNavKey::Right ) );
+    CHECK( value() == doctest::Approx( 3.f ) );
+    CHECK( navigation.HandleKey( *rml.Context, RmlNavKey::Accept ) );
+    for( int i = 0; i < 12; ++i )
+    {
+        navigation.HandleKey( *rml.Context, RmlNavKey::Up );
+    }
+    CHECK( value() == doctest::Approx( 10.f ) );
+
+    // Back lets go and is taken (RmlUiCore raises no back flag for it); the next Back is not.
+    CHECK( navigation.HandleKey( *rml.Context, RmlNavKey::Back ) );
+    CHECK( navigation.GetAdjusting( *rml.Context ) == nullptr );
+    CHECK_FALSE( navigation.HandleKey( *rml.Context, RmlNavKey::Back ) );
+    // Out of the mode, Down moves on.
+    CHECK( navigation.HandleKey( *rml.Context, RmlNavKey::Down ) );
+    CHECK( RmlUiTest::FocusedId( rml ) == "bottom" );
+
+    // Losing the focus ends the mode.
+    volume->Focus();
+    CHECK( navigation.HandleKey( *rml.Context, RmlNavKey::Accept ) );
+    document->GetElementById( "top" )->Focus();
+    navigation.Settle( *rml.Context );
+    CHECK( navigation.GetAdjusting( *rml.Context ) == nullptr );
+    CHECK_FALSE( volume->IsPseudoClassSet( "adjusting" ) );
+    volume->RemoveEventListener( Rml::EventId::Change, &changes );
+    document->Close();
+    rml.Frame();
+}
+
+
+TEST_CASE( "RmlNavigation: a nav-adjust element that is not a range input gets the adjust event with its delta, and :adjusting styles it (ME-496)" )
+{
+    RmlUiTest::NoopRml rml;
+    RmlScriptModels models;
+    models.Ensure( "opts" );
+    models.RegisterEvent( "opts", "bet" );
+    models.Sync( *rml.Context );
+    RmlNavigation navigation;
+    Rml::ElementDocument* document = RmlUiTest::LoadNavDocument( rml,
+        "<div data-model=\"opts\" nav-scope id=\"menu\">"
+        "<div class=\"item\" id=\"stepper\" nav-adjust data-event-adjust=\"bet(ev.delta)\">BET</div>"
+        "<div class=\"item\" id=\"other\">other</div></div>",
+        "#stepper { width: 100px; } #stepper:adjusting { width: 333px; }" );
+    Rml::Element* stepper = document->GetElementById( "stepper" );
+    CHECK( navigation.HandleKey( *rml.Context, RmlNavKey::Down ) );
+    CHECK( RmlUiTest::FocusedId( rml ) == "stepper" );
+
+    CHECK( navigation.HandleKey( *rml.Context, RmlNavKey::Right ) );
+    CHECK( models.PollEvent( "opts" ) == "bet" );
+    CHECK( models.LastEventArgs( "opts" ) == "[1]" );
+    CHECK( navigation.HandleKey( *rml.Context, RmlNavKey::Accept ) );
+    rml.Frame();
+    CHECK( stepper->GetBox().GetSize().x == doctest::Approx( 333.f ) );
+    CHECK( navigation.HandleKey( *rml.Context, RmlNavKey::Down ) );
+    CHECK( models.PollEvent( "opts" ) == "bet" );
+    CHECK( models.LastEventArgs( "opts" ) == "[-1]" );
+    CHECK( navigation.HandleKey( *rml.Context, RmlNavKey::Accept ) );
+    rml.Frame();
+    CHECK( stepper->GetBox().GetSize().x == doctest::Approx( 100.f ) );
+    CHECK( models.PollEvent( "opts" ).empty() );
+    document->Close();
+    rml.Frame();
+}
+
+
+TEST_CASE( "RmlSettings: data-focus-selected puts autofocus on the current choice, so a scope opening on the list lands there (DRU-123)" )
+{
+    RmlUiTest::NoopRml rml;
+    RmlNavigation navigation;
+    PlayerSettings& settings = PlayerSettings::Get();
+    const json before = settings.GetValue( "Graphics.MaxFrameRate" );
+    REQUIRE( settings.SetValue( "Graphics.MaxFrameRate", 120 ) );
+    Rml::ElementDocument* document = RmlUiTest::LoadNavDocument( rml,
+        "<div nav-scope id=\"list\" data-focus-selected>"
+        "<div class=\"item\" id=\"fps-0\" data-setting-selected=\"Graphics.MaxFrameRate|0\">None</div>"
+        "<div class=\"item\" id=\"fps-60\" data-setting-selected=\"Graphics.MaxFrameRate|60\">60</div>"
+        "<div class=\"item\" id=\"fps-120\" data-setting-selected=\"Graphics.MaxFrameRate|120\">120</div>"
+        "</div>"
+        "<div class=\"item\" id=\"plain\" data-setting-selected=\"Graphics.MaxFrameRate|120\">not opted in</div>" );
+    RmlSettings::Refresh( *document );
+    CHECK( document->GetElementById( "fps-120" )->HasAttribute( "autofocus" ) );
+    CHECK_FALSE( document->GetElementById( "fps-0" )->HasAttribute( "autofocus" ) );
+    // Without data-focus-selected only the class follows the setting.
+    CHECK( document->GetElementById( "plain" )->IsClassSet( "selected" ) );
+    CHECK_FALSE( document->GetElementById( "plain" )->HasAttribute( "autofocus" ) );
+    CHECK( navigation.Land( *rml.Context ) );
+    CHECK( RmlUiTest::FocusedId( rml ) == "fps-120" );
+
+    // The setting moves: the attribute moves with it.
+    REQUIRE( settings.SetValue( "Graphics.MaxFrameRate", 60 ) );
+    RmlSettings::Refresh( *document );
+    CHECK( document->GetElementById( "fps-60" )->HasAttribute( "autofocus" ) );
+    CHECK_FALSE( document->GetElementById( "fps-120" )->HasAttribute( "autofocus" ) );
+    settings.SetValue( "Graphics.MaxFrameRate", before );
+    document->Close();
     rml.Frame();
 }
 

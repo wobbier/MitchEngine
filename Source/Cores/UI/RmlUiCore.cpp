@@ -24,6 +24,7 @@
 #include "VFS/VFS.h"
 #include "UI/Rml/RmlInput.h"
 #include "UI/Rml/RmlInterfaces.h"
+#include "UI/Rml/RmlNavigation.h"
 #include "UI/Rml/RmlElements.h"
 #include "UI/Rml/RmlRenderInterface.h"
 #include "UI/Rml/RmlScriptModels.h"
@@ -217,6 +218,7 @@ RmlUiCore::RmlUiCore( BGFXRenderer* InRenderer )
 #if USING( ME_RMLUI )
     m_renderer = InRenderer;
     m_models = std::make_unique<RmlScriptModels>();
+    m_navigation = std::make_unique<RmlNavigation>();
 #endif
 }
 
@@ -248,6 +250,7 @@ void RmlUiCore::ReleaseRml()
     if( m_context != nullptr )
     {
         m_models->Forget( m_context );
+        m_navigation->Forget( m_context );
         Rml::RemoveContext( m_contextName );
         m_context = nullptr;
     }
@@ -754,7 +757,18 @@ void RmlUiCore::ProcessInput( Camera& InCamera )
         if( scroll.y != 0.f )
         {
             mouseContext->ProcessMouseWheel( Rml::Vector2f( 0.f, -scroll.y ), modifiers );
+            m_navigation->NoteOtherInput();
         }
+    }
+    // A pointer that moves makes this a mouse user: the settle step leaves their focus alone.
+    if( fireMouse )
+    {
+        const float moved = std::fabs( mousePosition.x - m_lastPointerPosition.x ) + std::fabs( mousePosition.y - m_lastPointerPosition.y );
+        if( moved > 2.f )
+        {
+            m_navigation->NoteOtherInput();
+        }
+        m_lastPointerPosition = mousePosition;
     }
     // A press goes where the pointer is; its release goes where the press went, so a drag or a
     // click that slides off a surface still ends.
@@ -764,6 +778,7 @@ void RmlUiCore::ProcessInput( Camera& InCamera )
         const bool down = fireMouse && gameInput.IsMouseButtonDown( buttons[index] ) && !held;
         if( down && !m_mouseWasDown[index] && mouseContext != nullptr )
         {
+            m_navigation->NoteOtherInput();
             mouseContext->ProcessMouseButtonDown( index, modifiers );
             m_mouseDownContext[index] = mouseContext;
         }
@@ -799,6 +814,37 @@ void RmlUiCore::ProcessInput( Camera& InCamera )
             continue;
         }
 #endif
+        // Unmodified arrows and Return take the same path as injected navigation, so the keyboard
+        // follows a document's focus scopes (RmlNavigation); without a scope they reach RmlUi
+        // as before. Tab stays RmlUi's.
+        if( modifiers == 0 )
+        {
+            RmlNavKey navKey = RmlNavKey::Back;
+            switch( key )
+            {
+            case Rml::Input::KI_UP: navKey = RmlNavKey::Up; break;
+            case Rml::Input::KI_DOWN: navKey = RmlNavKey::Down; break;
+            case Rml::Input::KI_LEFT: navKey = RmlNavKey::Left; break;
+            case Rml::Input::KI_RIGHT: navKey = RmlNavKey::Right; break;
+            case Rml::Input::KI_RETURN: navKey = RmlNavKey::Accept; break;
+            default: break;
+            }
+            if( navKey != RmlNavKey::Back && m_navigation->HandleKey( *keyContext, navKey ) )
+            {
+                continue;
+            }
+        }
+        // Escape lets go of a grabbed value (nav-adjust), and only that.
+        if( key == Rml::Input::KI_ESCAPE && keyEvent.State == KeyState::Pressed && m_navigation->GetAdjusting( *keyContext ) != nullptr )
+        {
+            m_navigation->StopAdjusting( *keyContext );
+            m_backConsumed = true;
+            continue;
+        }
+        if( key == Rml::Input::KI_TAB )
+        {
+            m_navigation->NoteOtherInput();
+        }
         keyContext->ProcessKeyDown( key, modifiers );
         if( keyEvent.State == KeyState::Pressed && !ctrlDown && !altDown )
         {
@@ -1154,6 +1200,18 @@ void RmlUiCore::InjectUiKey( int InKeyIdentifier, int InModifiers )
         || InKeyIdentifier == Rml::Input::KI_RETURN;
     if( navigates && InModifiers == 0 )
     {
+        // A focus scope takes the press whole: moving, landing and the text-field rule are its
+        // own (RmlNavigation).
+        const RmlNavKey navKey = InKeyIdentifier == Rml::Input::KI_UP ? RmlNavKey::Up
+            : InKeyIdentifier == Rml::Input::KI_DOWN ? RmlNavKey::Down
+            : InKeyIdentifier == Rml::Input::KI_LEFT ? RmlNavKey::Left
+            : InKeyIdentifier == Rml::Input::KI_RIGHT ? RmlNavKey::Right
+            : RmlNavKey::Accept;
+        if( m_navigation->HandleKey( *context, navKey ) )
+        {
+            context->ProcessKeyUp( static_cast<Rml::Input::KeyIdentifier>( InKeyIdentifier ), InModifiers );
+            return;
+        }
         // Arrow keys do nothing with no focus to move from: land it first.
         Rml::Element* focus = context->GetFocusElement();
         // Nothing focused covers the leftovers too: when the focused element is hidden or
@@ -1190,6 +1248,12 @@ void RmlUiCore::InjectUiKey( int InKeyIdentifier, int InModifiers )
 
 bool RmlUiCore::FocusFirstElement( Rml::Context& InContext )
 {
+    // A document with a focus scope lands in its active scope (RmlNavigation::Land). InjectUiKey
+    // gives scoped documents to RmlNavigation first, so this is for any other caller.
+    if( RmlNavigation::FindActiveScope( InContext ) != nullptr )
+    {
+        return m_navigation->Land( InContext );
+    }
     // The topmost shown document that has something to focus; within it an autofocus element
     // wins, else the first in document order.
     for( int i = InContext.GetNumDocuments() - 1; i >= 0; --i )
@@ -1256,8 +1320,34 @@ void RmlUiCore::InjectUiNav( UiNavAction InAction )
     case UiNavAction::Left: InjectUiKey( Rml::Input::KI_LEFT ); break;
     case UiNavAction::Right: InjectUiKey( Rml::Input::KI_RIGHT ); break;
     case UiNavAction::Accept: InjectUiKey( Rml::Input::KI_RETURN ); break;
-    case UiNavAction::Back: m_backPressed = true; break;
+    case UiNavAction::Back:
+    {
+        // A grabbed value (nav-adjust) lets go instead: the page must not close under it.
+        Rml::Context* context = GetInputContext();
+        if( context != nullptr && m_navigation->HandleKey( *context, RmlNavKey::Back ) )
+        {
+            m_backConsumed = true;
+        }
+        else
+        {
+            m_backPressed = true;
+        }
+        break;
     }
+    }
+}
+
+
+bool RmlUiCore::WasUiBackConsumed()
+{
+    if( m_backConsumed )
+    {
+        return true;
+    }
+    // An Escape this frame that the UI has not read yet will let go of a grabbed value too.
+    Rml::Context* context = GetInputContext();
+    return !m_uiHidden && !RmlSettings::HoldsInput() && context != nullptr && m_navigation->GetAdjusting( *context ) != nullptr
+        && GetEngine().GetInput().WasKeyPressed( KeyCode::Escape );
 }
 #endif
 
@@ -1291,6 +1381,18 @@ void RmlUiCore::Update( const UpdateContext& inUpdateContext )
     // A Back lasts until here: one injected this frame was there for the game's cores, and the
     // gamepad's (read below) is there for them next frame.
     m_backPressed = false;
+    m_backConsumed = false;
+    // Queued navigation (QueueUiNav) happens now, so a Back among it lasts a whole round of the
+    // cores' updates like any other.
+    if( !m_queuedNav.empty() )
+    {
+        const std::vector<UiNavAction> queued = std::move( m_queuedNav );
+        m_queuedNav.clear();
+        for( const UiNavAction action : queued )
+        {
+            InjectUiNav( action );
+        }
+    }
 
     // The UI draws over its world's main camera (ME-297).
     Camera* mainCamera = Camera::GetMain( GameWorld );
@@ -1406,6 +1508,16 @@ void RmlUiCore::Update( const UpdateContext& inUpdateContext )
         for( Rml::Context* context : GetContexts() )
         {
             context->Update();
+        }
+    }
+    if( !m_uiHidden && !RmlSettings::HoldsInput() )
+    {
+        // Focus scopes: a focus a data-if swap hid is landed again now, for a navigating user,
+        // so their next press moves instead of landing.
+        OPTICK_EVENT( "RmlUi::SettleFocus", Optick::Category::UI );
+        for( Rml::Context* context : GetContexts() )
+        {
+            m_navigation->Settle( *context );
         }
     }
     if( m_warmTextPending )
@@ -1616,6 +1728,7 @@ void RmlUiCore::ReleaseSurface( Surface& InSurface )
     if( InSurface.Context != nullptr )
     {
         m_models->Forget( InSurface.Context );
+        m_navigation->Forget( InSurface.Context );
         Rml::RemoveContext( InSurface.ContextName );
         InSurface.Context = nullptr;
     }

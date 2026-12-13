@@ -39,12 +39,28 @@ namespace UIAutomation
     {
 #if USING( ME_RMLUI )
         RmlUiCore* core = GetEngine().RmlUi;
-        Rml::Context* context = core != nullptr ? core->GetContext() : nullptr;
+        Rml::Context* screenContext = core != nullptr ? core->GetContext() : nullptr;
+        // Selectors look in the context that holds the input (an in-world surface's, while one
+        // does) first, then in the screen's.
+        Rml::Context* inputContext = core != nullptr ? core->GetInputContext() : nullptr;
+        Rml::Context* context = inputContext != nullptr ? inputContext : screenContext;
         if( context == nullptr )
         {
             OutError = "No RmlUi context exists yet";
             return false;
         }
+
+        const auto find = [&]( const std::string& InSelector, Rml::Context*& OutContext ) -> Rml::Element*
+        {
+            OutContext = context;
+            Rml::Element* element = context->GetRootElement()->QuerySelector( InSelector );
+            if( element == nullptr && screenContext != nullptr && screenContext != context )
+            {
+                OutContext = screenContext;
+                element = screenContext->GetRootElement()->QuerySelector( InSelector );
+            }
+            return element;
+        };
 
         // The real mouse path (ME-262): move the OS pointer over an element as the Game View
         // shows it, from the image's on-screen rect and the context's size (not the mapping
@@ -53,7 +69,7 @@ namespace UIAutomation
         if( InCommand == "ui-mouse-move" )
         {
             const std::string selector = Trimmed( InArgs );
-            Rml::Element* element = context->GetRootElement()->QuerySelector( selector );
+            Rml::Element* element = screenContext != nullptr ? screenContext->GetRootElement()->QuerySelector( selector ) : nullptr;
             EditorApp* app = static_cast<EditorApp*>( GetEngine().GetGame() );
             SceneViewWidget* gameView = app && app->Editor ? app->Editor->GetGameView() : nullptr;
             if( element == nullptr || gameView == nullptr )
@@ -62,7 +78,7 @@ namespace UIAutomation
                 return false;
             }
             const Rml::Vector2f centre = element->GetAbsoluteOffset( Rml::BoxArea::Border ) + element->GetBox().GetSize( Rml::BoxArea::Border ) * 0.5f;
-            const Rml::Vector2i dimensions = context->GetDimensions();
+            const Rml::Vector2i dimensions = screenContext->GetDimensions();
             const Vector2 min = gameView->GetViewportScreenMin();
             const Vector2 size = gameView->GetViewportScreenSize();
             const float x = min.x + centre.x / std::max( dimensions.x, 1 ) * size.x;
@@ -88,7 +104,8 @@ namespace UIAutomation
         if( InCommand == "ui-click" )
         {
             const std::string selector = Trimmed( InArgs );
-            Rml::Element* element = context->GetRootElement()->QuerySelector( selector );
+            Rml::Context* found = nullptr;
+            Rml::Element* element = find( selector, found );
             if( element == nullptr )
             {
                 OutError = "No element matches '" + selector + "'";
@@ -109,7 +126,8 @@ namespace UIAutomation
             }
             const std::string selector = Trimmed( InArgs.substr( 0, bar ) );
             const std::string expected = Trimmed( InArgs.substr( bar + 1 ) );
-            Rml::Element* element = context->GetRootElement()->QuerySelector( selector );
+            Rml::Context* found = nullptr;
+            Rml::Element* element = find( selector, found );
             if( element == nullptr )
             {
                 OutError = "No element matches '" + selector + "'";
@@ -142,7 +160,8 @@ namespace UIAutomation
                 OutError = isClass ? "Usage: ui-assert-class <selector> | <class> | 0/1" : "Usage: ui-assert-visible <selector> | 0/1";
                 return false;
             }
-            Rml::Element* element = context->GetRootElement()->QuerySelector( parts[0] );
+            Rml::Context* found = nullptr;
+            Rml::Element* element = find( parts[0], found );
             if( element == nullptr )
             {
                 OutError = "No element matches '" + parts[0] + "'";
@@ -173,8 +192,9 @@ namespace UIAutomation
         if( InCommand == "ui-assert-focused" )
         {
             const std::string selector = Trimmed( InArgs );
-            Rml::Element* expected = context->GetRootElement()->QuerySelector( selector );
-            Rml::Element* focused = context->GetFocusElement();
+            Rml::Context* found = nullptr;
+            Rml::Element* expected = find( selector, found );
+            Rml::Element* focused = found != nullptr ? found->GetFocusElement() : nullptr;
             if( expected == nullptr )
             {
                 OutError = "No element matches '" + selector + "'";
@@ -199,7 +219,8 @@ namespace UIAutomation
             // ui-set-text #click-result | Unclicked   (resets a label between checks)
             const size_t bar = InArgs.find( '|' );
             const std::string selector = Trimmed( InArgs.substr( 0, bar ) );
-            Rml::Element* element = bar == std::string::npos ? nullptr : context->GetRootElement()->QuerySelector( selector );
+            Rml::Context* found = nullptr;
+            Rml::Element* element = bar == std::string::npos ? nullptr : find( selector, found );
             if( element == nullptr )
             {
                 OutError = "ui-set-text: expected <selector> | <text>, and an element matching it";
@@ -233,10 +254,12 @@ namespace UIAutomation
                 { "Key/Left", { Rml::Input::KI_LEFT, 0 } },
                 { "Key/Right", { Rml::Input::KI_RIGHT, 0 } },
             };
-            // Back is not a key: it raises the core's back signal, as the gamepad's East does.
+            // Back is not a key: it raises the core's back signal, as the gamepad's East does. It is
+            // queued for the UI's next update: raised here, between the cores' updates and the UI's,
+            // it would be cleared before a game's cores had read it.
             if( Trimmed( InArgs ) == "Gamepad/East" || Trimmed( InArgs ) == "Back" )
             {
-                core->InjectUiNav( UiNavAction::Back );
+                core->QueueUiNav( UiNavAction::Back );
                 return true;
             }
             const auto press = kPresses.find( Trimmed( InArgs ) );

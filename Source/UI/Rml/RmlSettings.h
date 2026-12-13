@@ -3,6 +3,7 @@
 
 #if USING( ME_RMLUI )
 
+#include "JSON.h"
 #include <string>
 
 namespace Rml
@@ -19,6 +20,8 @@ namespace Rml
 //   setting:Audio.Music|0.5               set a PlayerSettings key (JSON, or else a string: |Low)
 //   setting-step:Audio.Music|0.1          add to a number (clamped to its range)
 //   setting-toggle:Accessibility.ReduceMotion
+//   setting-cycle:Graphics.Quality|Low,High  the entry after the key's current one, wrapping (the
+//                                         first when the current value isn't listed)
 //   rebind:Jump|0                         "press a key" for binding 0 of Jump (|0|Up for a part)
 //   reset-bindings, reset-settings
 //   window-mode:windowed|borderless|fullscreen
@@ -31,6 +34,10 @@ namespace Rml
 //                                         "onoff", data-empty="Default" for an empty string
 //   data-setting-selected="Graphics.Quality|Low"   class "selected" while the key has that value
 //   data-window-mode="borderless"         class "selected" in that window mode
+//   data-focus-selected                   on one of those (or on the parent of a list of them, a
+//                                         generated data-options list included): the selected one
+//                                         also gets the autofocus attribute, so a focus scope
+//                                         (nav-scope) opening on the list lands on the current choice
 //   data-binding="Jump|0|Up"              the binding's control ("Press a key..." while rebinding)
 // Generated once per document load:
 //   data-options="quality"                a choice button per quality preset
@@ -43,6 +50,10 @@ namespace Rml
 //                                         anything but letters and digits use '-' in element ids
 namespace RmlSettings
 {
+    // setting-cycle: the entry of InChoices ("a,b,c", each parsed like a setting action's value)
+    // after InCurrent, wrapping; the first when InCurrent is not among them.
+    json NextCycleValue( const json& InCurrent, const std::string& InChoices );
+
     // True when InAction was one of the actions above.
     bool HandleAction( const std::string& InAction, const std::string& InArgs, Rml::Event& InEvent );
 

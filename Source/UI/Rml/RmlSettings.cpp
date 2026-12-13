@@ -189,6 +189,27 @@ namespace
     }
 
 
+    // The selected class, and with data-focus-selected on the element or its parent (a list of
+    // generated choices) the autofocus attribute too, so a nav-scope lands on the current choice.
+    void MarkSelected( Rml::Element& InElement, bool InSelected )
+    {
+        InElement.SetClass( "selected", InSelected );
+        const Rml::Element* parent = InElement.GetParentNode();
+        if( !InElement.HasAttribute( "data-focus-selected" ) && ( parent == nullptr || !parent->HasAttribute( "data-focus-selected" ) ) )
+        {
+            return;
+        }
+        if( InSelected && !InElement.HasAttribute( "autofocus" ) )
+        {
+            InElement.SetAttribute( "autofocus", "" );
+        }
+        else if( !InSelected && InElement.HasAttribute( "autofocus" ) )
+        {
+            InElement.RemoveAttribute( "autofocus" );
+        }
+    }
+
+
     std::string ChoiceButton( const std::string& InId, const std::string& InKey, const std::string& InValue, const std::string& InLabel )
     {
         return "<button class=\"choice\" id=\"" + InId + "\" onclick=\"setting:" + Escape( InKey + "|" + InValue ) + "\" data-setting-selected=\""
@@ -420,6 +441,28 @@ namespace
 }
 
 
+json RmlSettings::NextCycleValue( const json& InCurrent, const std::string& InChoices )
+{
+    std::vector<json> choices;
+    for( size_t start = 0;; )
+    {
+        const size_t comma = InChoices.find( ',', start );
+        choices.push_back( ParseValue( InChoices.substr( start, comma == std::string::npos ? std::string::npos : comma - start ) ) );
+        if( comma == std::string::npos )
+        {
+            break;
+        }
+        start = comma + 1;
+    }
+    const auto at = std::find( choices.begin(), choices.end(), InCurrent );
+    if( at == choices.end() || at + 1 == choices.end() )
+    {
+        return choices.front();
+    }
+    return *( at + 1 );
+}
+
+
 bool RmlSettings::HandleAction( const std::string& InAction, const std::string& InArgs, Rml::Event& InEvent )
 {
     const size_t bar = InArgs.find( '|' );
@@ -440,6 +483,10 @@ bool RmlSettings::HandleAction( const std::string& InAction, const std::string& 
         // Rounded so ten steps of 0.1 land on 1 rather than 0.9999999.
         const double stepped = std::round( ( current.get<double>() + std::atof( value.c_str() ) ) * 1000.0 ) / 1000.0;
         SetSetting( key, stepped );
+    }
+    else if( InAction == "setting-cycle" )
+    {
+        SetSetting( key, NextCycleValue( PlayerSettings::Get().GetValue( key ), value ) );
     }
     else if( InAction == "setting-toggle" )
     {
@@ -577,12 +624,12 @@ void RmlSettings::Refresh( Rml::ElementDocument& InDocument )
             const std::string selected = Attribute( InElement, "data-setting-selected" );
             const size_t bar = selected.find( '|' );
             const json expected = ParseValue( bar == std::string::npos ? std::string() : selected.substr( bar + 1 ) );
-            InElement.SetClass( "selected", settings.GetValue( selected.substr( 0, bar ) ) == expected );
+            MarkSelected( InElement, settings.GetValue( selected.substr( 0, bar ) ) == expected );
         }
         if( InElement.HasAttribute( "data-window-mode" ) )
         {
             WindowMode mode = WindowMode::Windowed;
-            InElement.SetClass( "selected", ParseWindowMode( Attribute( InElement, "data-window-mode" ), mode ) && mode == windowMode );
+            MarkSelected( InElement, ParseWindowMode( Attribute( InElement, "data-window-mode" ), mode ) && mode == windowMode );
         }
         if( InElement.HasAttribute( "data-mod-name" ) || InElement.HasAttribute( "data-mod-enabled" ) || InElement.HasAttribute( "data-mod-status" ) )
         {

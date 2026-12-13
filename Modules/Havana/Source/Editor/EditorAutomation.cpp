@@ -1202,7 +1202,7 @@ bool EditorAutomation::Execute( EditorApp& InApp, const std::string& InLine )
     else if( command == "imgui-key" || command == "imgui-focus" )
     {
         // imgui-focus Tour          focuses an editor window (as a click on it would)
-        // imgui-key Tab | Space | Enter | Up | Down | Left | Right | Escape | Delete | Backspace
+        // imgui-key Tab | Space | Enter | Up | Down | Left | Right | Escape | Delete | Backspace | F1..F12
         //                           one press (down then up) through ImGui's input queue
         if( command == "imgui-focus" )
         {
@@ -1215,6 +1215,9 @@ bool EditorAutomation::Execute( EditorApp& InApp, const std::string& InLine )
                 { "Up", ImGuiKey_UpArrow }, { "Down", ImGuiKey_DownArrow }, { "Left", ImGuiKey_LeftArrow },
                 { "Right", ImGuiKey_RightArrow }, { "Escape", ImGuiKey_Escape },
                 { "Delete", ImGuiKey_Delete }, { "Backspace", ImGuiKey_Backspace },
+                { "F1", ImGuiKey_F1 }, { "F2", ImGuiKey_F2 }, { "F3", ImGuiKey_F3 }, { "F4", ImGuiKey_F4 },
+                { "F5", ImGuiKey_F5 }, { "F6", ImGuiKey_F6 }, { "F7", ImGuiKey_F7 }, { "F8", ImGuiKey_F8 },
+                { "F9", ImGuiKey_F9 }, { "F10", ImGuiKey_F10 }, { "F11", ImGuiKey_F11 }, { "F12", ImGuiKey_F12 },
             };
             const auto key = kKeys.find( args );
             if( key == kKeys.end() )

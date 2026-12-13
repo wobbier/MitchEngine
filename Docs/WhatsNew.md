@@ -2,13 +2,24 @@
 
 > Shown by Help > What's New, and once by itself whenever this page changes (ED-3). Newest first.
 
+## December 2026: menus in a straight line
+
+- **Focus scopes** for game UI: put `nav-scope` on a list and Up/Down walk its buttons in document order, wrapping (`nav-scope="nowrap"` stops at the ends), straight through scrolling panels, which arrow keys and the gamepad could not cross before. The last scope shown holds the focus, so a panel over a list is modal by itself; `data-attrif-nav-scope="..."` makes a region the scope from the view model. Coming back to a list lands on the row you left (or on an `autofocus` one). When a `data-if` swap hides the focused button, the focus lands in the scope straight away for gamepad and keyboard players, so their next press moves instead of being spent; mouse users are left alone. `nav-order="position"` orders a windowed list's slots by where they are on screen. Pages without `nav-scope` behave as before.
+- **Adjust mode** for value rows: `nav-adjust` on a slider or a stepper lets Accept grab it, Up/Down change it and Accept or Back let go; Left/Right nudge it any time. Range inputs step their value themselves; anything else gets an `adjust` event with a `delta` (`data-event-adjust="bet(ev.delta)"`). It shows `:adjusting` while grabbed. A Back that lets go is not a page Back: check `RmlUiCore::WasUiBackConsumed()` before closing a page on Escape.
+
+## December 2026: automation on in-world pages, setting-cycle
+
+- Editor automation: the `ui-*` selector commands (`ui-click`, `ui-assert-focused`, `ui-assert-text`, `ui-assert-visible`, `ui-assert-class`, `ui-set-text`) now look in the input context first, so a flow can click and assert on an in-world `UISurface` page. New inline action `setting-cycle:<key>|a,b,c` steps a setting to the next listed value, wrapping.
+- An automation `input-press Back` now reaches the game: it is queued with the new `RmlUiCore::QueueUiNav` and applied at the start of the UI's next update, so a flow can close a page with Back (follow it with a `wait` before asserting what it closed).
+- Settings pages: `data-focus-selected` on a choice (or on the parent of a list of them, generated `data-options` lists included) also gives the selected choice `autofocus`, so a choice list that opens as a focus scope lands on the current value.
+
 ## December 2026: bold UI text
 
 - **Inter Bold** ships with the engine, so `font-weight: bold` in a UI stylesheet (and `<h1>`, `<h2>`, `<b>`) now draws bold; before, it drew the regular weight. Pages that asked for bold all along get a little wider text. To add other faces or weights, put the `.ttf`/`.otf` in your project's `Assets/Fonts`.
 
 ## December 2026: stretch
 
-- **Stretch Split** and **Stretch Gathered** (Standard material, under Stretch): Split parts a stretched solid surface's colours into a red, a green and a blue strand that wind round each other (**Stretch Twist**), like a lens focusing each colour somewhere else; it draws the mesh three times. Gathered closes what is drawn out on **Stretch Gather**, a point in the world: the part of the surface **Stretch Gather Reach** ahead of its centre lands on it and everything from **Stretch Gather From** on runs to it in a straight line, so everything gathered at the same point meets there and the colours come back together. From code: `SetStretchSplit( metres, twist )`, `SetStretchGather( amount, point, reach, from )`.
+- **Stretch Split** and **Stretch Gathered** (Standard material, under Stretch): Split parts a stretched solid surface's colours into a red, a green and a blue strand that wind round each other (**Stretch Twist**), like a lens focusing each colour somewhere else; it draws the mesh three times. Gathered closes what is drawn out on **Stretch Gather**, a point in the world: the part of the surface **Stretch Gather Reach** ahead of its centre lands on it and everything from **Stretch Gather From** on runs to it in a straight line, so everything gathered at the same point meets there and the colours come back together. **Stretch Gather Swirl** (turns) winds the way in round the line through that point, a spiral closing on it, so surfaces gathered together are wound into one, and **Stretch Gather Run** draws what is past the point out that many times as far, one long line from it. From code: `SetStretchSplit( metres, twist )`, `SetStretchGather( amount, point, reach, from, swirl, run )`.
 - **Stretch** (Standard material; 0 = off): draws a surface out toward a point in the world and thins it as it lengthens, the end nearer the point the most, like something falling into a black hole. It is done in the vertex shader, so it works on skinned characters and costs nothing when off. Set it from code each frame with `StandardMaterial::SetStretch( amount, centre, toward )`; **Stretch Gradient** and **Stretch Thinning** shape it. Shadows and outlines are still the unstretched shape's.
 
 ## December 2026: particles fade at the lens
@@ -91,7 +102,7 @@
 
 ## December 2026: debug panels
 
-- **F4** in a Debug or Release game build opens a window of debug panels that your code registers: `DebugPanels::Get().Add( "Tab/Title", [this]() { ImGui::... } )` returns a handle, and the panel goes when the handle does. Each first part of the path is a tab, each panel a collapsing section. The editor shows the same panels in **View > Debug Panels**. Retail and Profile builds leave it out; guard your panels with `#if USING( ME_DEBUG_PANELS )`. `--debug-panels` starts it open.
+- **F4** in a Debug or Release game build opens a window of debug panels that your code registers: `DebugPanels::Get().Add( "Tab/Title", [this]() { ImGui::... } )` returns a handle, and the panel goes when the handle does. Each first part of the path is a tab, each panel a collapsing section. The editor shows the same panels in **View > Debug Panels**, which F4 opens and closes there as well. Retail and Profile builds leave it out; guard your panels with `#if USING( ME_DEBUG_PANELS )`. `--debug-panels` starts it open.
 
 ## December 2026: tree leaves
 

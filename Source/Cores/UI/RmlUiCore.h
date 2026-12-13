@@ -15,6 +15,7 @@
 class BGFXRenderer;
 class Camera;
 class Entity;
+class RmlNavigation;
 class RmlScriptModels;
 class UIDocument;
 class UISurface;
@@ -149,15 +150,26 @@ public:
     const std::string& GetLanguage() const { return m_language; }
     // An arrow key or Return with nothing focused (or the focus on something no longer shown)
     // focuses the first focusable element on screen instead: the first press lands the focus, the
-    // next one moves it.
+    // next one moves it. In a document with a focus scope (nav-scope, UI/Rml/RmlNavigation.h)
+    // unmodified arrows and Return follow the scope instead, as the keyboard's do.
     void InjectUiKey( int InKeyIdentifier, int InModifiers = 0 );
     // Menu navigation from any device. The directions move focus by the documents' nav
     // properties and Accept clicks the focused element, as the arrow keys and Return do. Back is
     // not a key: it raises WasUiBackPressed, which the game's pages read beside their own Escape.
     void InjectUiNav( UiNavAction InAction );
+    // The same, applied when the UI next updates instead of now. For a caller that runs outside
+    // the cores' update (editor automation): a Back injected there would be cleared by the UI's
+    // update before any core had read WasUiBackPressed.
+    void QueueUiNav( UiNavAction InAction ) { m_queuedNav.push_back( InAction ); }
     // A Back arrived since the UI last updated: injected earlier this frame, or the gamepad's
     // East last frame. One frame long.
     bool WasUiBackPressed() const { return m_backPressed; }
+    // The UI used a Back itself this frame: it let go of a value grabbed in adjust mode
+    // (nav-adjust, UI/Rml/RmlNavigation.h), from InjectUiNav( Back ), the gamepad's East or the
+    // Escape key. WasUiBackPressed stays false for it, but a game that reads Escape itself
+    // checks this before closing a page. One frame long, like WasUiBackPressed; an Escape
+    // pressed this frame counts even before the UI has read it.
+    bool WasUiBackConsumed();
     // Whether the gamepad's dpad, South and East navigate the UI (on by default). A game turns it
     // off while the pad is playing: a guitar's frets and strum bar are those same buttons. Held
     // buttons are still tracked, so turning it back on doesn't fire for one already down.
@@ -196,6 +208,9 @@ private:
 
     // The script view models (UI.Model): values, lists and queued events (UI/Rml/RmlScriptModels.h).
     std::unique_ptr<RmlScriptModels> m_models;
+    // Focus scopes (nav-scope) and their remembered rows, per context (UI/Rml/RmlNavigation.h).
+    std::unique_ptr<RmlNavigation> m_navigation;
+    Vector2 m_lastPointerPosition;   // a pointer that moves is a mouse user
     struct Overlay
     {
         std::string Path;
@@ -217,6 +232,8 @@ private:
     bool m_gamepadNavDown[6] = {};   // dpad, south and east, for press transitions
     bool m_gamepadNavEnabled = true; // SetGamepadNavEnabled
     bool m_backPressed = false;      // WasUiBackPressed; cleared when the UI updates
+    bool m_backConsumed = false;     // WasUiBackConsumed; cleared when the UI updates
+    std::vector<UiNavAction> m_queuedNav; // QueueUiNav: applied at the start of the next update
     bool FocusFirstElement( Rml::Context& InContext );
 
     // In-world surfaces (UISurface): one per entity whose document is shown.

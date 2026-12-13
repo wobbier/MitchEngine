@@ -1,0 +1,10 @@
+# F4 opens and closes View > Debug Panels in the editor, as it does the overlay in a game build.
+wait 20
+assert-window Debug Panels | false
+imgui-key F4
+wait 3
+assert-window Debug Panels | true
+imgui-key F4
+wait 3
+assert-window Debug Panels | false
+quit
