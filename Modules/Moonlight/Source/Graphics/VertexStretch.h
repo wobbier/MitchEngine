@@ -25,7 +25,11 @@ namespace Moonlight
     //   put it, and f and r how far it puts what was GatherFrom and GatherReach ahead. So the
     //   part GatherReach ahead of the centre lands on Gather itself, whatever the stretch (what
     //   is further ahead goes on from there along the axis), what is behind GatherFrom stays, and
-    //   surfaces with different centres and the same Gather meet at it.
+    //   surfaces with different centres and the same Gather meet at it. GatherSwirl (turns)
+    //   then turns where that leaves the point about the line through Gather along the axis,
+    //   by GatherSwirl * Gathered * u of a turn: the way in is a spiral closing on that line,
+    //   and surfaces gathered together wind round each other into it. GatherRun draws what is
+    //   past the point out along the axis that many times as far: one long line from it.
     //   Split (metres) parts the surface's colours: it is drawn once for each of red, green and
     //   blue (Channels), red Split * ( 1 - 1 / L ) to one side of where the stretch puts it and
     //   blue as far to the other, the side turning round the axis Twist times a metre. The gather
@@ -45,6 +49,8 @@ namespace Moonlight
         glm::vec3 Gather{ 0.f };
         float GatherReach = 1.f;    // metres ahead of Centre, unstretched
         float GatherFrom = 0.f;     // metres ahead of Centre, unstretched (behind: negative)
+        float GatherSwirl = 0.f;    // turns round the line through Gather on the way in
+        float GatherRun = 1.f;      // how many times as far what is past Gather runs on from it
 
         // Toward: the point it is drawn out at. Nothing when that is where the centre is.
         static VertexStretch Make( const glm::vec3& InToward, const glm::vec3& InCentre, float InAmount, float InGradient, float InThin )
@@ -125,8 +131,18 @@ namespace Moonlight
             }
             const float u = std::clamp( ( InAlong - from ) / ( reach - from ), 0.f, 1.f );
             const glm::vec3 start = Axis * from;
-            const glm::vec3 target = start + ( Gather - Centre - start ) * u + Axis * std::max( InAlong - reach, 0.f );
-            return glm::mix( InPlaced, target, Gathered * ( 1.f - ( 1.f - u ) * ( 1.f - u ) ) );
+            const glm::vec3 meet = Gather - Centre;
+            const glm::vec3 target = start + ( meet - start ) * u + Axis * ( std::max( InAlong - reach, 0.f ) * GatherRun );
+            const glm::vec3 closed = glm::mix( InPlaced, target, Gathered * ( 1.f - ( 1.f - u ) * ( 1.f - u ) ) );
+            const float wind = 6.2831853f * GatherSwirl * Gathered * u;
+            if( wind == 0.f )
+            {
+                return closed;
+            }
+            const glm::vec3 off = closed - meet;
+            const glm::vec3 back = Axis * glm::dot( off, Axis );
+            const glm::vec3 wide = off - back;
+            return meet + back + wide * std::cos( wind ) + glm::cross( Axis, wide ) * std::sin( wind );
         }
 
         // Grows a world-space box to hold what is in it once stretched (its corners, mapped; the
@@ -148,6 +164,16 @@ namespace Moonlight
             {
                 ioBounds.Encapsulate( Vector3( Gather ) );
                 ioBounds.Encapsulate( Vector3( Centre + Axis * Along( GatherFrom ) ) );
+                // Swirled, the way there swings out as far round the line as it started off it.
+                if( GatherSwirl != 0.f )
+                {
+                    const glm::vec3 off = Centre + Axis * Along( GatherFrom ) - Gather;
+                    const Vector3 wide( glm::length( off - Axis * glm::dot( off, Axis ) ) );
+                    const Vector3 lowest = ioBounds.Min - wide;
+                    const Vector3 highest = ioBounds.Max + wide;
+                    ioBounds.Encapsulate( lowest );
+                    ioBounds.Encapsulate( highest );
+                }
             }
             // The colour strands stand off to either side.
             const Vector3 strand( std::fabs( Split ) );
@@ -156,7 +182,7 @@ namespace Moonlight
         }
 
         // The shader's u_stretch[5]: (Centre, Amount), (Axis, Gradient), (Thin, strand, Twist,
-        // Gathered), (Gather, depth nudge), (GatherReach, GatherFrom, 0, 0). InChannel: which of a split surface's draws this is
+        // Gathered), (Gather, depth nudge), (GatherReach, GatherFrom, GatherSwirl, GatherRun). InChannel: which of a split surface's draws this is
         // (0 red, 1 green, 2 blue), or -1 for the surface drawn once. Each later draw is nudged
         // nearer the eye in depth, by more than the strands stand apart, so it lies on the one
         // before where they overlap.
@@ -165,7 +191,7 @@ namespace Moonlight
             const bool split = InChannel >= 0 && Channels() > 1;
             const float strand = split ? Split * static_cast<float>( InChannel - 1 ) : 0.f;
             const float nudge = split ? static_cast<float>( InChannel ) * ( 2.f * std::fabs( Split ) + 0.01f ) : 0.f;
-            const float packed[20] = { Centre.x, Centre.y, Centre.z, Amount, Axis.x, Axis.y, Axis.z, Gradient, Thin, strand, Twist, Gathered, Gather.x, Gather.y, Gather.z, nudge, GatherReach, GatherFrom, 0.f, 0.f };
+            const float packed[20] = { Centre.x, Centre.y, Centre.z, Amount, Axis.x, Axis.y, Axis.z, Gradient, Thin, strand, Twist, Gathered, Gather.x, Gather.y, Gather.z, nudge, GatherReach, GatherFrom, GatherSwirl, GatherRun };
             std::copy( packed, packed + 20, OutUniform );
         }
     };

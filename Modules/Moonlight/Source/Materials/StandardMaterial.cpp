@@ -120,6 +120,8 @@ Moonlight::VertexStretch StandardMaterial::GetStretch() const
     stretch.Gather = StretchGather.InternalVector;
     stretch.GatherReach = StretchGatherReach;
     stretch.GatherFrom = StretchGatherFrom;
+    stretch.GatherSwirl = StretchGatherSwirl;
+    stretch.GatherRun = StretchGatherRun;
     return stretch;
 }
 
@@ -232,12 +234,14 @@ void StandardMaterial::SetStretchSplit( float InMetres, float InTwist )
 }
 
 
-void StandardMaterial::SetStretchGather( float InAmount, const Vector3& InPoint, float InReach, float InFrom )
+void StandardMaterial::SetStretchGather( float InAmount, const Vector3& InPoint, float InReach, float InFrom, float InSwirl, float InRun )
 {
     SetDrawValue( StretchGathered, std::clamp( InAmount, 0.f, 1.f ) );
     SetDrawValue( StretchGather, InPoint );
     SetDrawValue( StretchGatherReach, InReach );
     SetDrawValue( StretchGatherFrom, std::min( InFrom, InReach - 0.01f ) );
+    SetDrawValue( StretchGatherSwirl, InSwirl );
+    SetDrawValue( StretchGatherRun, std::max( InRun, 0.f ) );
 }
 
 
@@ -262,7 +266,7 @@ uint64_t StandardMaterial::GetInstanceBatchKey() const
     // (A stretched material only batches with one stretched the same way about the same point.)
     if( Stretch > 0.f )
     {
-        for( float value : { Stretch, StretchGradient, StretchThin, StretchCentre.x, StretchCentre.y, StretchCentre.z, StretchToward.x, StretchToward.y, StretchToward.z, StretchSplit, StretchTwist, StretchGathered, StretchGather.x, StretchGather.y, StretchGather.z, StretchGatherReach, StretchGatherFrom } )
+        for( float value : { Stretch, StretchGradient, StretchThin, StretchCentre.x, StretchCentre.y, StretchCentre.z, StretchToward.x, StretchToward.y, StretchToward.z, StretchSplit, StretchTwist, StretchGathered, StretchGather.x, StretchGather.y, StretchGather.z, StretchGatherReach, StretchGatherFrom, StretchGatherSwirl, StretchGatherRun } )
         {
             h = Mix( h, FloatBits( value ) );
         }
@@ -309,6 +313,14 @@ void StandardMaterial::OnSerialize( json& OutJson )
             OutJson["StretchGather"] = { StretchGather.x, StretchGather.y, StretchGather.z };
             OutJson["StretchGatherReach"] = StretchGatherReach;
             OutJson["StretchGatherFrom"] = StretchGatherFrom;
+            if( StretchGatherSwirl != 0.f )
+            {
+                OutJson["StretchGatherSwirl"] = StretchGatherSwirl;
+            }
+            if( StretchGatherRun != 1.f )
+            {
+                OutJson["StretchGatherRun"] = StretchGatherRun;
+            }
         }
     }
 }
@@ -336,7 +348,7 @@ void StandardMaterial::OnDeserialize( const json& InJson )
     SetStretchGradient( ReadFloat( InJson, "StretchGradient", 0.35f ) );
     SetStretchThin( ReadFloat( InJson, "StretchThin", 0.5f ) );
     SetStretchSplit( ReadFloat( InJson, "StretchSplit", 0.f ), ReadFloat( InJson, "StretchTwist", 0.f ) );
-    SetStretchGather( ReadFloat( InJson, "StretchGathered", 0.f ), point( "StretchGather", Vector3( 0.f, 0.f, 0.f ) ), ReadFloat( InJson, "StretchGatherReach", 1.f ), ReadFloat( InJson, "StretchGatherFrom", 0.f ) );
+    SetStretchGather( ReadFloat( InJson, "StretchGathered", 0.f ), point( "StretchGather", Vector3( 0.f, 0.f, 0.f ) ), ReadFloat( InJson, "StretchGatherReach", 1.f ), ReadFloat( InJson, "StretchGatherFrom", 0.f ), ReadFloat( InJson, "StretchGatherSwirl", 0.f ), ReadFloat( InJson, "StretchGatherRun", 1.f ) );
     auto emissive = InJson.find( "EmissiveColor" );
     if( emissive != InJson.end() && emissive->is_array() && emissive->size() == 3 )
     {
@@ -479,7 +491,7 @@ void StandardMaterial::OnEditorInspect()
         float gathered = StretchGathered;
         if( ImGui::SliderFloat( "##StretchGathered", &gathered, 0.f, 1.f ) )
         {
-            SetStretchGather( gathered, StretchGather, StretchGatherReach, StretchGatherFrom );
+            SetStretchGather( gathered, StretchGather, StretchGatherReach, StretchGatherFrom, StretchGatherSwirl, StretchGatherRun );
         }
         if( ImGui::IsItemHovered() )
         {
@@ -489,13 +501,13 @@ void StandardMaterial::OnEditorInspect()
         Vector3 gather = StretchGather;
         if( ImGui::DragFloat3( "##StretchGather", &gather.x, 0.05f ) )
         {
-            SetStretchGather( StretchGathered, gather, StretchGatherReach, StretchGatherFrom );
+            SetStretchGather( StretchGathered, gather, StretchGatherReach, StretchGatherFrom, StretchGatherSwirl, StretchGatherRun );
         }
         HavanaUtils::Label( "Stretch Gather Reach" );
         float reach = StretchGatherReach;
         if( ImGui::DragFloat( "##StretchGatherReach", &reach, 0.01f, -8.f, 8.f, "%.2f m" ) )
         {
-            SetStretchGather( StretchGathered, StretchGather, reach, StretchGatherFrom );
+            SetStretchGather( StretchGathered, StretchGather, reach, StretchGatherFrom, StretchGatherSwirl, StretchGatherRun );
         }
         if( ImGui::IsItemHovered() )
         {
@@ -505,11 +517,31 @@ void StandardMaterial::OnEditorInspect()
         float from = StretchGatherFrom;
         if( ImGui::DragFloat( "##StretchGatherFrom", &from, 0.01f, -8.f, 8.f, "%.2f m" ) )
         {
-            SetStretchGather( StretchGathered, StretchGather, StretchGatherReach, from );
+            SetStretchGather( StretchGathered, StretchGather, StretchGatherReach, from, StretchGatherSwirl, StretchGatherRun );
         }
         if( ImGui::IsItemHovered() )
         {
             ImGui::SetTooltip( "Where the gather starts: how far ahead of Stretch Centre, unstretched (negative: behind it). What is further back stays put" );
+        }
+        HavanaUtils::Label( "Stretch Gather Swirl" );
+        float swirl = StretchGatherSwirl;
+        if( ImGui::DragFloat( "##StretchGatherSwirl", &swirl, 0.01f, -8.f, 8.f, "%.2f turns" ) )
+        {
+            SetStretchGather( StretchGathered, StretchGather, StretchGatherReach, StretchGatherFrom, swirl, StretchGatherRun );
+        }
+        if( ImGui::IsItemHovered() )
+        {
+            ImGui::SetTooltip( "Winds the way in to Stretch Gather round the line through it: a spiral that tightens onto the point" );
+        }
+        HavanaUtils::Label( "Stretch Gather Run" );
+        float run = StretchGatherRun;
+        if( ImGui::DragFloat( "##StretchGatherRun", &run, 0.05f, 0.f, 100.f, "%.2f x" ) )
+        {
+            SetStretchGather( StretchGathered, StretchGather, StretchGatherReach, StretchGatherFrom, StretchGatherSwirl, run );
+        }
+        if( ImGui::IsItemHovered() )
+        {
+            ImGui::SetTooltip( "How many times as far what is past Stretch Gather runs on from it: one long line out of the point" );
         }
     }
 }

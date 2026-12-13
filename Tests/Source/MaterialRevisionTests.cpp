@@ -285,6 +285,31 @@ TEST_CASE( "Standard material stretch: gathered surfaces meet at the point, spli
     CHECK( left.GetStretch().Apply( glm::vec3( -1.f, 1.f, -1.f ) ).x == doctest::Approx( -1.f ) );
     CHECK( left.GetStretch().Apply( glm::vec3( -1.f, 1.f, 0.f ) ).x == doctest::Approx( -1.f + 5.f / 9.f / 3.f ) );
     CHECK( glm::length( left.GetStretch().Apply( glm::vec3( -1.f, 1.f, 2.f ) ) - glm::vec3( 0.f, 1.f, 12.f ) ) < 1e-4f );
+    // Swirled: the way in winds round the line through the point (here the z axis through
+    // x 0, y 1) and still lands on it. Half way along it is three quarters of the way to the
+    // straight line in, 0.625 off to -x; half a turn of swirl has turned it a quarter turn about
+    // +z by then, to -y.
+    left.SetStretchGather( 1.f, point, 2.f, 0.f, 0.5f );
+    {
+        const Moonlight::VertexStretch swirled = left.GetStretch();
+        CHECK( glm::length( swirled.Apply( glm::vec3( -1.f, 1.f, 2.f ) ) - glm::vec3( 0.f, 1.f, 12.f ) ) < 1e-4f );
+        const glm::vec3 half = swirled.Apply( glm::vec3( -1.f, 1.f, 1.f ) );
+        CHECK( std::fabs( half.x ) < 1e-4f );
+        CHECK( half.y == doctest::Approx( 0.375f ) );
+        CHECK( half.z == doctest::Approx( 6.f ) );
+        float packed[20];
+        swirled.Pack( packed );
+        CHECK( packed[18] == doctest::Approx( 0.5f ) );
+        CHECK( packed[19] == doctest::Approx( 1.f ) );
+        // The bounds hold the swing out to the side.
+        AABB swung( Vector3( -1.1f, 0.9f, 0.f ), Vector3( -0.9f, 1.1f, 2.f ) );
+        swirled.Expand( swung );
+        CHECK( swung.Min.y <= 0.375f );
+    }
+    // What is past the point runs on from it along the axis, three times as far with a run of 3.
+    left.SetStretchGather( 1.f, point, 2.f, 0.f, 0.f, 3.f );
+    CHECK( glm::length( left.GetStretch().Apply( glm::vec3( -1.f, 1.f, 3.f ) ) - glm::vec3( 0.f, 1.f, 30.f ) ) < 1e-4f );
+    left.SetStretchGather( 1.f, point, 2.f );
     // Half gathered: half the way.
     left.SetStretchGather( 0.5f, point, 2.f );
     CHECK( left.GetStretch().Apply( glm::vec3( -1.f, 1.f, 2.f ) ).x == doctest::Approx( -0.5f ) );

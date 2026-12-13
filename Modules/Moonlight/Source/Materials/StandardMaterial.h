@@ -51,7 +51,7 @@ public:
     // The stretch's gather: how far (0..1) what is drawn out closes on a world point, how far
     // ahead of the stretch's centre (metres, unstretched) the part is that lands on it, and
     // where the gather starts (the same way; negative: behind the centre).
-    void SetStretchGather( float InAmount, const Vector3& InPoint, float InReach = 1.f, float InFrom = 0.f );
+    void SetStretchGather( float InAmount, const Vector3& InPoint, float InReach = 1.f, float InFrom = 0.f, float InSwirl = 0.f, float InRun = 1.f );
     // The stretch as the vertex shader has it (nothing when Stretch is 0 or the two points meet).
     Moonlight::VertexStretch GetStretch() const;
 
@@ -89,7 +89,10 @@ public:
     // lands on that point however far it is drawn, and the line starts at the part
     // StretchGatherFrom ahead of the centre (negative: behind it; what is further back stays
     // where the stretch put it). Every surface gathered at the same point meets the others
-    // there, and the split's colours come back together.
+    // there, and the split's colours come back together. StretchGatherSwirl (turns) winds the
+    // way in round the line through the point along the axis: a spiral closing on that line, so
+    // surfaces gathered together are wound into one. StretchGatherRun: how many times as far
+    // what is past the point runs on from it (1: as stretched), for one long line out of it.
     ME_MATERIAL_FIELD float Stretch = 0.f;
     ME_MATERIAL_FIELD float StretchGradient = 0.35f;
     ME_MATERIAL_FIELD float StretchThin = 0.5f;
@@ -101,6 +104,8 @@ public:
     ME_MATERIAL_FIELD Vector3 StretchGather = Vector3( 0.f, 0.f, 0.f );
     ME_MATERIAL_FIELD float StretchGatherReach = 1.f;
     ME_MATERIAL_FIELD float StretchGatherFrom = 0.f;
+    ME_MATERIAL_FIELD float StretchGatherSwirl = 0.f;
+    ME_MATERIAL_FIELD float StretchGatherRun = 1.f;
 
 protected:
     // Subclasses that keep their own registry name (e.g. the legacy DiffuseMaterial), or also draw

@@ -10,7 +10,9 @@
 //                 round that line per metre, w how far it is gathered (0..1)
 //   u_stretch[3]: xyz the point it is gathered at, w this draw's depth nudge toward the eye (m)
 //   u_stretch[4]: x how far ahead of the centre, unstretched, the part is that lands on that
-//                 point, y how far ahead of the centre (behind it: negative) the gather starts
+//                 point, y how far ahead of the centre (behind it: negative) the gather starts,
+//                 z the swirl: turns round the line through that point on the way in, w how
+//                 many times as far what is past that point runs on from it (1: as stretched)
 // The same map as Moonlight::VertexStretch (Graphics/VertexStretch.h), which the engine culls
 // by: keep the two the same.
 uniform vec4 u_stretch[5];
@@ -54,7 +56,9 @@ vec3 stretchPoint(vec3 _world, out vec2 _scale)
 	// the straight line from there to the gather point, the part that is the reach ahead
 	// landing on the point itself (what is further ahead goes on from the point along the axis),
 	// quickly at first and running in along the line at the end. What is across the line keeps
-	// its width, so a thread is as thick where it arrives.
+	// its width, so a thread is as thick where it arrives. Swirled, where that leaves it is
+	// turned about the line through the point along the axis, further the nearer the point: the
+	// way in is a spiral closing on that line.
 	vec3 spine = axis * along;
 	float closed = 0.0;
 	float gathered = u_stretch[2].w;
@@ -66,9 +70,18 @@ vec3 stretchPoint(vec3 _world, out vec2 _scale)
 		{
 			float u = clamp((along - from) / (reach - from), 0.0, 1.0);
 			vec3 start = axis * from;
-			vec3 target = start + (u_stretch[3].xyz - u_stretch[0].xyz - start) * u + axis * max(along - reach, 0.0);
+			vec3 meet = u_stretch[3].xyz - u_stretch[0].xyz;
+			vec3 target = start + (meet - start) * u + axis * (max(along - reach, 0.0) * u_stretch[4].w);
 			closed = gathered * (1.0 - (1.0 - u) * (1.0 - u));
 			spine = mix(spine, target, closed);
+			float wind = 6.2831853 * u_stretch[4].z * gathered * u;
+			if (wind != 0.0)
+			{
+				vec3 off = spine - meet;
+				vec3 back = axis * dot(off, axis);
+				vec3 wide = off - back;
+				spine = meet + back + wide * cos(wind) + cross(axis, wide) * sin(wind);
+			}
 		}
 	}
 	// The split: this colour's strand stands off the surface's own line, more the more it is
