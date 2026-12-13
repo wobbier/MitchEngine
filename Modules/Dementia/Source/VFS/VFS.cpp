@@ -401,6 +401,7 @@ VfsResolved VFS::Resolve( const std::string& InLogicalPath, bool InPrimaryOnly )
 
     VfsResolved result;
     bool haveWriteTarget = false;
+    bool haveLayerTarget = false;
     for( const VfsMount& mount : table->Mounts )
     {
         if( !Serves( mount, scheme, InLogicalPath ) )
@@ -409,15 +410,24 @@ VfsResolved VFS::Resolve( const std::string& InLogicalPath, bool InPrimaryOnly )
         }
 
         const std::string relative = RelativeTo( mount, InLogicalPath );
+        const std::string physical = mount.Source->GetPhysicalPath( relative );
+        // A read-only directory mount is a layer over the roots (a mod): it serves reads, but a
+        // primary-only lookup passes over it to the root underneath, and a miss lands below it
+        // when anything writable is there, so new files never go into a mod's folder.
+        const bool layer = !mount.Writable && !physical.empty();
+        if( InPrimaryOnly && layer )
+        {
+            continue;
+        }
         if( !haveWriteTarget )
         {
             // Where the path lands when nothing has it yet: the highest-priority mount that
-            // yields a physical location. Paks serve bytes but host no files, so they answer
-            // the prefix without claiming the landing.
-            const std::string physical = mount.Source->GetPhysicalPath( relative );
-            if( !physical.empty() )
+            // yields a physical location, preferring writable ones over layers. Paks serve
+            // bytes but host no files, so they answer the prefix without claiming the landing.
+            if( !physical.empty() && ( !layer || !haveLayerTarget ) )
             {
-                haveWriteTarget = true;
+                haveWriteTarget = !layer;
+                haveLayerTarget = haveLayerTarget || layer;
                 result.PhysicalPath = physical;
                 result.DisplayPath = mount.DisplayPrefix + TrimAtAssets( relative );
                 result.MountPrefix = mount.Prefix;
@@ -439,7 +449,7 @@ VfsResolved VFS::Resolve( const std::string& InLogicalPath, bool InPrimaryOnly )
         const VfsStat stat = mount.Source->Stat( relative );
         if( stat.Exists )
         {
-            result.PhysicalPath = mount.Source->GetPhysicalPath( relative );
+            result.PhysicalPath = physical;
             result.DisplayPath = mount.DisplayPrefix + TrimAtAssets( relative );
             result.MountPrefix = mount.Prefix;
             result.Writable = mount.Writable;

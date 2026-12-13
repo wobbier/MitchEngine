@@ -87,15 +87,26 @@ bool ModManager::SaveSettings( const ModSettings& InSettings ) const
 }
 
 
-void ModManager::Apply( const std::string& InPrefix )
+std::vector<std::string> ModManager::SearchDirectories( bool InProjectOnly )
 {
-    std::vector<std::string> directories = { Project::GetRoot() + "/Mods", VFS::Get().GetUserRoot() + "/Mods" };
+    std::vector<std::string> directories = { Project::GetRoot() + "/Mods" };
+    if( InProjectOnly )
+    {
+        return directories;
+    }
+    directories.push_back( VFS::Get().GetUserRoot() + "/Mods" );
     if( CommandLine::Has( "--mod-dir" ) )
     {
         directories.insert( directories.begin(), CommandLine::GetString( "--mod-dir" ) );
     }
+    return directories;
+}
+
+
+void ModManager::Apply( const std::string& InPrefix, bool InProjectOnly )
+{
     m_problems.clear();
-    m_discovered = Discover( directories, &m_problems );
+    m_discovered = Discover( SearchDirectories( InProjectOnly ), &m_problems );
     SemVer engine;
     SemVer::Parse( kEngineVersion, engine );
     const ModResolution resolution = ModResolver::Resolve( m_discovered, LoadSettings(), engine );
@@ -123,7 +134,8 @@ void ModManager::Mount( const ModResolution& InResolution, const std::string& In
     int order = 0;
     for( const ModManifest* manifest : InResolution.Load )
     {
-        // Read-only: writes keep going to the game (and user://), never into a mod's folder.
+        // Read-only: a layer (Docs/VFS.md). New files land in the game (and user://), never in a
+        // mod's folder; a file the mod already has is still saved in place through its Path.
         auto source = std::make_shared<DirectoryMount>( manifest->Root );
         VFS::Get().Mount( InPrefix, source, kBasePriority + order++, false );
         m_mounts.push_back( source );

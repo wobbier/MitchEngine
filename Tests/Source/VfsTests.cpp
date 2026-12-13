@@ -186,6 +186,39 @@ TEST_CASE( "VFS: overlay priority picks the higher mount and falls through" )
 }
 
 
+TEST_CASE( "VFS: a read-only layer (a mod) serves reads, but misses and primary-only lookups go to the root below" )
+{
+    VfsTest::ScopedTestMounts mounts;
+    VfsTest::TempDir layer( ".tmp/VfsTests/layer" );
+    VfsTest::TempDir root( ".tmp/VfsTests/root" );
+    VfsTest::WriteTextFile( layer.Absolute + "/both.txt", "layer" );
+    VfsTest::WriteTextFile( root.Absolute + "/both.txt", "root" );
+    VfsTest::WriteTextFile( root.Absolute + "/only_root.txt", "root only" );
+    VfsTest::WriteTextFile( layer.Absolute + "/only_layer.txt", "layer only" );
+
+    VFS::Get().MountDirectory( "vfstest://", layer.Absolute, 200, false );
+    VFS::Get().MountDirectory( "vfstest://", root.Absolute, 100 );
+
+    // Reads: the layer wins where it has the file, and an existing file resolves into it.
+    std::string text;
+    CHECK( VFS::Get().ReadText( std::string( "vfstest://both.txt" ), text ) );
+    CHECK( text == "layer" );
+    CHECK( Path( "vfstest://only_layer.txt" ).FullPath == layer.Absolute + "/only_layer.txt" );
+    CHECK( Path( "vfstest://only_root.txt" ).FullPath == root.Absolute + "/only_root.txt" );
+
+    // A miss lands in the writable root, not in the layer above it.
+    Path missing( "vfstest://new/missing.txt" );
+    CHECK( !missing.Exists );
+    CHECK( missing.FullPath == root.Absolute + "/new/missing.txt" );
+
+    // Primary-only (Path's Raw) means the root: the layer is passed over.
+    Path raw( "vfstest://both.txt", true );
+    CHECK( raw.Exists );
+    CHECK( raw.FullPath == root.Absolute + "/both.txt" );
+    CHECK( !Path( "vfstest://only_layer.txt", true ).Exists );
+}
+
+
 TEST_CASE( "VFS: enumerate merges mounts and higher priority wins duplicates" )
 {
     VfsTest::ScopedTestMounts mounts;

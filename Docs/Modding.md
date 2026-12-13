@@ -1,6 +1,8 @@
 # Modding
 
 > Status: MOD-1 (manifest, discovery, resolver, VFS layers), MOD-2 (per-mod script assemblies) and MOD-3 (net-required mods in the handshake), MOD-6 (the options menu's Mods tab) and MOD-7 (the load-time scan), 2026-10-30.
+>
+> Updated 2026-12-13 (engine da29cf9f + working tree): mods are VFS layers (misses land in the game, Raw skips them); the editor mounts the project's own mods.
 
 ## Overview
 
@@ -54,8 +56,8 @@ A mod is a folder with a `mod.json`. Its files mount over the game's as a VFS la
   - **What's dropped:** disabled mods, mods whose `engine` range doesn't hold `kEngineVersion`, and mods with a dependency that's missing, disabled, dropped or outside its range. A drop cascades to whatever depended on the dropped mod.
   - **Ordering:** dependencies and `loadAfter` targets come first, and `loadBefore` targets later. Ties follow the player's order. Mods caught in a cycle, or depending on one, are dropped.
   - **Reporting:** every drop is a `Mods:` warning naming the mod and the reason.
-- **Mounting:** each loaded mod's folder mounts read-only at the VFS root with priority 200 + its place in the order. That's above the game (100) and a pak (150), so later mods win over earlier ones. Writes still go to the game and `user://`.
-- **When:** game builds apply mods in `Engine::Init` once `user://` is known; `--no-mods` skips them. The editor applies them only with `--mods`, so it edits the game's own files.
+- **Mounting:** each loaded mod's folder mounts read-only at the VFS root with priority 200 + its place in the order. That's above the game (100) and a pak (150), so later mods win over earlier ones. A mod is a *layer* (`Docs/VFS.md` → Mounts): new files land in the game and `user://`, never in a mod's folder, and Raw paths (`Engine.cfg`, the asset watcher, `ProjectSettings`) name the game's own files. A file the mod already has resolves into the mod's folder, so saving it (a scene opened in the editor) writes it in place.
+- **When:** game builds apply mods in `Engine::Init` once `user://` is known; `--no-mods` skips them. The editor applies the project's own mods (`<project>/Mods`: content the project ships as mods, such as a campaign, is there to open and save in place) and the player's (`user://Mods`, `--mod-dir`) only with `--mods`; `--no-mods` skips them too (`ModManager::SearchDirectories`).
 
 ## The Mods tab (MOD-6)
 
@@ -66,6 +68,7 @@ The stock options menu (`Assets/UI/Options/Options.rml`) has a **Mods** tab, bui
 
 ## Caveats & Fragility
 
+- **The editor's asset browser** lists the game's `Assets` (a Raw path), so a project mod's files are opened from disk or by path, not browsed.
 - **Only folder mods so far.** Zip and `.mpak` mods (the design's other forms) aren't discovered yet.
 - **Script assemblies (MOD-2):** each DLL in `assemblies` (relative to the mod's folder) loads after the game's `Game.Script`, in load order.
   - **Isolation:** each mod gets its own collectible `GameScriptALC`, which resolves `ScriptCore` and the game's `Game.Script` from the game, so mod scripts can use the game's classes.

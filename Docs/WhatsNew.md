@@ -2,6 +2,11 @@
 
 > Shown by Help > What's New, and once by itself whenever this page changes (ED-3). Newest first.
 
+## December 2026: mods in the editor
+
+- **The editor mounts your project's own mods** (folders with a `mod.json` under `<project>/Mods`), so content a project ships as a mod, such as an expansion, opens and saves in place in Havana. Players' installed mods still need `--mods`; `--no-mods` turns both off.
+- **Mods no longer catch new files.** A file that doesn't exist yet lands in the game's folder, not in the highest mod, and `Path( ..., true )` lookups (`Engine.cfg`, project settings, the asset watcher) name the game's own files with mods mounted. Before, any mounted mod hid the game's `Engine.cfg` from those lookups.
+
 ## December 2026: menus in a straight line
 
 - **Focus scopes** for game UI: put `nav-scope` on a list and Up/Down walk its buttons in document order, wrapping (`nav-scope="nowrap"` stops at the ends), straight through scrolling panels, which arrow keys and the gamepad could not cross before. The last scope shown holds the focus, so a panel over a list is modal by itself; `data-attrif-nav-scope="..."` makes a region the scope from the view model. Coming back to a list lands on the row you left (or on an `autofocus` one). When a `data-if` swap hides the focused button, the focus lands in the scope straight away for gamepad and keyboard players, so their next press moves instead of being spent; mouse users are left alone. `nav-order="position"` orders a windowed list's slots by where they are on screen. Pages without `nav-scope` behave as before.

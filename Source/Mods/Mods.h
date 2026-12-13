@@ -8,8 +8,10 @@
 // Discovery: every folder with a mod.json directly under <project>/Mods, user://Mods and any
 // --mod-dir <folder> (tests, a Mod Kit). Each loaded mod's folder mounts at the VFS root at
 // priority 200 + its place in the order, above the game (100) and a pak (150), so its files
-// replace the game's and a later mod's replace an earlier one's. Game builds apply mods at
-// start-up (--no-mods skips them); the editor only with --mods, so it edits the game's own files.
+// replace the game's and a later mod's replace an earlier one's. The mounts are read-only layers:
+// new files land in the game, and Raw paths pass over them (Docs/VFS.md). Game builds apply mods
+// at start-up (--no-mods skips them); the editor applies the project's own (<project>/Mods) and
+// the player's only with --mods.
 // Mods are trusted: MOD-2 loads their assemblies with full .NET (see Docs/Modding.md).
 class ModManager
 {
@@ -24,7 +26,11 @@ public:
 
     // Discover (project, user and --mod-dir folders), resolve against user://Config/Mods.json,
     // mount the result under InPrefix ("" in the engine). Replaces a previous Apply's mounts.
-    void Apply( const std::string& InPrefix = "" );
+    // InProjectOnly discovers only <project>/Mods: the editor's default, so the project's own
+    // mods are there to edit and a player's installed ones are not.
+    void Apply( const std::string& InPrefix = "", bool InProjectOnly = false );
+    // The folders Apply discovers mods in, in search order.
+    static std::vector<std::string> SearchDirectories( bool InProjectOnly );
     // For tests: mount an already resolved set.
     void Mount( const ModResolution& InResolution, const std::string& InPrefix );
     void UnmountAll();

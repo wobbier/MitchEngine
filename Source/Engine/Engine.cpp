@@ -263,15 +263,16 @@ void Engine::Init( Game* game )
         CLog::GetInstance().Log( CLog::LogType::Info, "User state: " + userDir.generic_string() );
     }
     // MOD-1: mods mount over the game as VFS layers once user:// is known (user://Mods and the
-    // player's user://Config/Mods.json). The editor edits the game's own files unless --mods.
-#if USING( ME_EDITOR )
-    const bool applyMods = CommandLine::Has( "--mods" );
-#else
-    const bool applyMods = !CommandLine::Has( "--no-mods" );
-#endif
-    if( applyMods )
+    // player's user://Config/Mods.json). The editor mounts the project's own mods (<project>/Mods,
+    // content the project ships as mods, edited in place) and the player's only with --mods.
+    // --no-mods skips them all.
+    if( !CommandLine::Has( "--no-mods" ) )
     {
+#if USING( ME_EDITOR )
+        ModManager::Get().Apply( "", !CommandLine::Has( "--mods" ) );
+#else
         ModManager::Get().Apply();
+#endif
     }
 #if !USING( ME_RETAIL )
     // Dev builds report to .tmp/Crashes, or under a --user-dir (hermetic tests, PLAY-9).
