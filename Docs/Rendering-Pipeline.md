@@ -74,6 +74,8 @@ Backend selection: Vulkan is forced on Linux and D3D11 on UWP; other platforms t
 
 ## How It Works
 
+On a reset, the renderer recreates the editor target only if its scene framebuffer has already been built. The first reset can precede camera assignment. In that case `RenderCameraView` creates the target at the first viewport size using the current reset flags.
+
 ### Frame data flow
 
 ```mermaid

@@ -2,6 +2,14 @@
 
 > Shown by Help > What's New, and once by itself whenever this page changes (ED-3). Newest first.
 
+## December 2026: Havana startup
+
+- Fixed a Windows editor startup crash when graphics settings reset the renderer before the first viewport draw.
+
+## December 2026: background texture loading
+
+- Models and materials now share a single texture cook when they refer to the same asset through different relative paths. On Windows, running texture tools in parallel also leaves the project's working directory intact.
+
 ## December 2026: mods in the editor
 
 - **The editor mounts your project's own mods** (folders with a `mod.json` under `<project>/Mods`), so content a project ships as a mod, such as an expansion, opens and saves in place in Havana. Players' installed mods still need `--mods`; `--no-mods` turns both off.

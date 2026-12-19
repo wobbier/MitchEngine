@@ -904,7 +904,12 @@ void BGFXRenderer::Render( Moonlight::CameraData& EditorCamera, FrameRenderData&
                 }
             }
 #if USING( ME_EDITOR )
-            EditorCamera.Buffer->ReCreate( m_resetFlags );
+            // Reset can precede the first editor draw, before EditorCamera.Buffer is assigned.
+            // Leave unbuilt targets to RenderCameraView at the viewport's actual size.
+            if( EditorCameraBuffer && bgfx::isValid( EditorCameraBuffer->SceneBuffer ) )
+            {
+                EditorCameraBuffer->ReCreate( m_resetFlags );
+            }
 #endif
             if( m_splitMainBuffer )
             {

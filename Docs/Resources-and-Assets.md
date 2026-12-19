@@ -58,7 +58,8 @@ Details that matter:
 
 - **Cache hits skip everything** — no metadata check, no export check, and the result is `dynamic_pointer_cast<T>`: calling `Get<Texture>` on a path already cached as another type returns **null silently**.
 - The missing-file paths differ: source missing + compiled missing + not flagged → `YIKES("Failed to load resource: …")` and a null return; source missing but compiled present → logs `"Shit don't exist bro: …"` and **continues** (loads from the compiled file).
-- The cache key is the raw `Path::FullPath` string — no normalization/dedup beyond what `Path` itself does.
+- `ResourceCache::CacheKey` uses forward slashes and the logical asset path across mounts. It folds interior `./` and `../` segments under `Assets/` so a model-relative texture and a direct request share one load and one cook. This is lexical and does not require a disk lookup.
+- On Win64, `PlatformUtils::SystemCall` passes the tool directory to the child process. Parallel texture cooks leave the game's working directory unchanged.
 
 ### Async loads
 

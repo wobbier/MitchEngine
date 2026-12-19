@@ -103,6 +103,14 @@ namespace ResourceTest
 
 using namespace ResourceTest;
 
+TEST_CASE( "Resources: relative model textures share the direct asset cache key" )
+{
+    const std::string direct = "Assets/Scene/Textures/Sign.png";
+    CHECK( ResourceCache::CacheKey( std::string( "Mods/Pack/Assets/Scene/Models/Set/../../Textures/./Sign.png" ) ) == direct );
+    CHECK( ResourceCache::CacheKey( std::string( "Assets/Scene/Models/../Textures/Sign.png" ) ) == direct );
+}
+
+
 TEST_CASE( "Resources: async loads run on a loader thread and finish on the main thread" )
 {
     ResourceCache& cache = ResourceCache::GetInstance();

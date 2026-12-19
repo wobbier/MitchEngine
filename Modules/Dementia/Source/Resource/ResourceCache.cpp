@@ -226,6 +226,13 @@ std::string ResourceCache::CacheKey( const std::string& InFullOrLocalPath )
     {
         key = key.substr( assets );
     }
+    // A model's relative texture reference and a direct request must share one background cook.
+    if( key.starts_with( "Assets/" ) && ( key.find( "/../" ) != std::string::npos || key.find( "/./" ) != std::string::npos ) )
+    {
+        const std::u8string utf8( key.begin(), key.end() );
+        const auto normalized = std::filesystem::path( utf8 ).lexically_normal().generic_u8string();
+        key.assign( normalized.begin(), normalized.end() );
+    }
     return key;
 }
 
