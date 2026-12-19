@@ -40,5 +40,6 @@ void main()
 			B += Fc * Gv;
 		}
 	}
-	gl_FragColor = vec4(A / count, B / count, 0.0, 1.0);
+	// (b is the sun's cloud shadow map, Sky/CloudShadow.frag: unshadowed until that is drawn.)
+	gl_FragColor = vec4(A / count, B / count, 1.0, 1.0);
 }

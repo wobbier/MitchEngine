@@ -114,6 +114,7 @@
                 "MaxVolumetricSteps": 64,
                 "MaxVolumetricLightSamples": 4,
                 "MaxFroxelRows": 60,
+                "MaxCloudQuality": 0.5,
                 "TemporalAA": true,
                 "EnvironmentLighting": true,
                 "Instancing": true
@@ -153,10 +154,11 @@
     "QualityPresets": [
         {
             "Name": "Low",
-            "Description": "Older and integrated GPUs: no volumetric fog, ambient occlusion, depth of field or temporal AA; 1024 shadows and 1024 textures.",
+            "Description": "Older and integrated GPUs: no volumetric fog, ambient occlusion, depth of field or temporal AA; 1024 shadows and 1024 textures; sky clouds at half their standard quality.",
             "Caps": {
                 "MaxTextureSize": 1024,
                 "MaxShadowResolution": 1024,
+                "MaxCloudQuality": 0.5,
                 "AmbientOcclusion": false,
                 "DepthOfField": false,
                 "VolumetricFog": false,
@@ -165,21 +167,23 @@
         },
         {
             "Name": "Medium",
-            "Description": "Mid-range GPUs: everything on, with 2048 shadows and textures and a coarser volumetric fog.",
+            "Description": "Mid-range GPUs: everything on, with 2048 shadows and textures, a coarser volumetric fog and sky clouds at their standard quality.",
             "Caps": {
                 "MaxTextureSize": 2048,
                 "MaxShadowResolution": 2048,
                 "MaxVolumetricSteps": 16,
                 "MaxVolumetricLightSamples": 4,
-                "MaxFroxelRows": 60
+                "MaxFroxelRows": 60,
+                "MaxCloudQuality": 1
             }
         },
         {
             "Name": "High",
-            "Description": "Everything on; shadows up to 4096 and volumetric fog up to 64 steps.",
+            "Description": "Everything on; shadows up to 4096, volumetric fog up to 64 steps and sky clouds up to twice their standard quality.",
             "Caps": {
                 "MaxShadowResolution": 4096,
-                "MaxVolumetricSteps": 64
+                "MaxVolumetricSteps": 64,
+                "MaxCloudQuality": 2
             }
         },
         {

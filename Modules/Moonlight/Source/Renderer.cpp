@@ -335,6 +335,7 @@ void BGFXRenderer::Create( const RendererCreationSettings& settings )
         u_eclipseSun = bgfx::createUniform( "u_eclipseSun", bgfx::UniformType::Vec4 );
         u_eclipseMoon = bgfx::createUniform( "u_eclipseMoon", bgfx::UniformType::Vec4 );
         u_eclipseParams = bgfx::createUniform( "u_eclipseParams", bgfx::UniformType::Vec4 );
+        u_cloudShadow = bgfx::createUniform( "u_cloudShadow", bgfx::UniformType::Vec4 );
         u_clusterParams = bgfx::createUniform( "u_clusterParams", bgfx::UniformType::Vec4 );
         u_clusterGrid = bgfx::createUniform( "u_clusterGrid", bgfx::UniformType::Vec4 );
         u_ambientSky = bgfx::createUniform( "u_ambientSky", bgfx::UniformType::Vec4 );
@@ -422,6 +423,11 @@ void BGFXRenderer::Create( const RendererCreationSettings& settings )
         s_froxelFog = bgfx::createUniform( "s_froxelFog", bgfx::UniformType::Sampler );
         m_environment = MakeUnique<Moonlight::EnvironmentLighting>();
         m_environment->Init();
+        if( m_dynamicSky )
+        {
+            // The sky's cloud shadow map lives in the BRDF table's spare channel.
+            m_dynamicSky->SetCloudShadowTarget( m_environment->GetBrdfLut(), Moonlight::EnvironmentLighting::kBrdfLutSize );
+        }
         Moonlight::SetDefaultTexture( Moonlight::DefaultTexture::BlackCube, m_environment->GetFallbackCube() );
 
         // Particles: a unit quad, a soft round default texture and the particle shader.
@@ -725,7 +731,7 @@ void BGFXRenderer::Destroy()
     m_splitMainBuffer = nullptr;
 
     const bgfx::UniformHandle uniforms[] = { s_texDiffuse, s_texNormal, s_texAlpha, s_texUI, s_time, u_wind, u_windParams, u_screenView,
-        u_lightParams, u_viewShading, u_eraParams, u_dirLightDirection, u_dirLightColor, u_eclipseSun, u_eclipseMoon, u_eclipseParams, u_clusterParams, u_clusterGrid, u_ambientSky, u_ambientGround,
+        u_lightParams, u_viewShading, u_eraParams, u_dirLightDirection, u_dirLightColor, u_eclipseSun, u_eclipseMoon, u_eclipseParams, u_cloudShadow, u_clusterParams, u_clusterGrid, u_ambientSky, u_ambientGround,
         s_lightData, s_clusterGrid, s_clusterIndices, s_texMetallicRoughness, s_texEmissive, s_texOcclusion, s_texMetallic, s_texRoughness,
         u_shadowMatrix, u_cascadeSplits, u_cascadeTexel, u_shadowParams, u_localShadowMatrix, u_spotShadowParams, u_pointShadowParams, u_shadowAlpha, u_portalClipPlane, u_drawParams, u_shadowUvOffset, s_shadowMap, s_spotShadowMap,
         s_envSpecular, s_envIrradiance, s_brdfLut, u_envParams, u_fogParams, u_fogColor, u_fogVolume, u_fogForward, u_froxelGrid, u_froxelDepth, u_froxelParams, s_froxelFog,
@@ -913,7 +919,12 @@ void BGFXRenderer::Render( Moonlight::CameraData& EditorCamera, FrameRenderData&
                 }
             }
 #if USING( ME_EDITOR )
-            EditorCamera.Buffer->ReCreate( m_resetFlags );
+            // Reset can precede the first editor draw, before EditorCamera.Buffer is assigned.
+            // Leave unbuilt targets to RenderCameraView at the viewport's actual size.
+            if( EditorCameraBuffer && bgfx::isValid( EditorCameraBuffer->SceneBuffer ) )
+            {
+                EditorCameraBuffer->ReCreate( m_resetFlags );
+            }
 #endif
             if( m_splitMainBuffer )
             {
@@ -1782,8 +1793,10 @@ void BGFXRenderer::RenderCameraView( Moonlight::CameraData& camera, bool toBackb
         {
             RenderSkinnedMesh( id, mesh, state, prepassView );
         }
-        else if( bgfx::isValid( mesh.PosedVertices ) && mesh.MeshMaterial->SupportsInstancing )
+        else if( mesh.MeshMaterial->SupportsInstancing )
         {
+            // Posed, or drawn once for each colour channel (Material::GetChannelDraws): its
+            // shader still reads the transform from instance data.
             const glm::mat4 instance = InstanceMatrix( mesh );
             RenderMeshInstanced( id, mesh, &instance, 1, state, prepassView );
         }
@@ -2389,6 +2402,7 @@ void BGFXRenderer::PrepareCameraLighting( Moonlight::CameraData& camera )
     if( m_dynamicSky )
     {
         OPTICK_EVENT( "Renderer::PrepareCameraSky" );
+        m_dynamicSky->SetMaxCloudQuality( FeatureCaps.MaxCloudQuality );
         m_dynamicSky->ApplySettings( camera.ProceduralSky, camera, camera.ProceduralSky.AnimationTime );
         if( camera.ClearType == Moonlight::ClearColorType::Procedural )
         {
@@ -2409,6 +2423,9 @@ void BGFXRenderer::PrepareCameraLighting( Moonlight::CameraData& camera )
     const Moonlight::DirectionalLighting directionals = Moonlight::ResolveDirectionalLighting( lights, skyLights );
     m_lighting.EclipseParams[1] = 0.f;
     if( useSky ) m_dynamicSky->GetEclipse().Uniforms( m_lighting.EclipseSun, m_lighting.EclipseMoon, m_lighting.EclipseParams );
+    // The sky's clouds shade its sun per receiver (Lighting.sh directionalCloudShadow).
+    m_lighting.CloudShadow[2] = 0.f;
+    if( useSky && m_environment ) m_dynamicSky->GetCloudShadow( m_lighting.CloudShadow );
     m_hasSunShadow = false;
     const bool shadowsOn = AreShadowsActive();
     for( size_t i = 0; i < directionals.Count; ++i )
@@ -3758,7 +3775,7 @@ void BGFXRenderer::RenderParticles( Moonlight::CameraData& camera )
         }
 
         const float params[4] = { static_cast<float>( batch.FlipbookColumns ), static_cast<float>( batch.FlipbookRows ), batch.Softness, static_cast<float>( batch.Alignment ) };
-        const float params2[4] = { batch.StretchFactor, batch.Blend == Moonlight::ParticleBlend::Additive ? 1.f : 0.f, batch.Lit ? 1.f : 0.f, 0.f };
+        const float params2[4] = { batch.StretchFactor, batch.Blend == Moonlight::ParticleBlend::Additive ? 1.f : 0.f, batch.Lit ? 1.f : 0.f, batch.CameraFade };
         const uint64_t blend = batch.Blend == Moonlight::ParticleBlend::Additive
             ? BGFX_STATE_BLEND_FUNC( BGFX_STATE_BLEND_ONE, BGFX_STATE_BLEND_ONE )
             : BGFX_STATE_BLEND_ALPHA;
@@ -3939,6 +3956,7 @@ void BGFXRenderer::BindLighting()
     bgfx::setUniform( u_eclipseSun, m_lighting.EclipseSun );
     bgfx::setUniform( u_eclipseMoon, m_lighting.EclipseMoon );
     bgfx::setUniform( u_eclipseParams, m_lighting.EclipseParams );
+    bgfx::setUniform( u_cloudShadow, m_lighting.CloudShadow );
     bgfx::setUniform( u_clusterParams, m_lighting.ClusterParams );
     bgfx::setUniform( u_clusterGrid, m_lighting.ClusterGrid );
     bgfx::setUniform( u_ambientSky, m_lighting.AmbientSky );
@@ -3974,6 +3992,10 @@ void BGFXRenderer::BindLighting()
     {
         bgfx::setTexture( 13, s_envSpecular, m_lighting.EnvSpecular );
         bgfx::setTexture( 14, s_envIrradiance, m_lighting.EnvIrradiance );
+    }
+    // (The BRDF table also carries the sun's cloud shadow map, read with or without a probe.)
+    if( m_environment && ( bgfx::isValid( m_lighting.EnvSpecular ) || m_lighting.CloudShadow[2] > 0.f ) )
+    {
         bgfx::setTexture( 15, s_brdfLut, m_environment->GetBrdfLut() );
     }
     if( bgfx::isValid( m_lighting.ClusterGridTexture ) )
@@ -4023,6 +4045,14 @@ bgfx::ProgramHandle BGFXRenderer::BindMeshDrawState( const Moonlight::MeshComman
 
     // Render states.
     state = material.GetRenderState( state );
+    // One of a split surface's channel draws (ChannelDraws): that colour only, and no prepass,
+    // whose depth would be the three shapes' together.
+    if( m_channelDraw >= 0 )
+    {
+        constexpr uint64_t kChannel[3] = { BGFX_STATE_WRITE_R, BGFX_STATE_WRITE_G, BGFX_STATE_WRITE_B };
+        state = ( state & ~( BGFX_STATE_WRITE_RGB | BGFX_STATE_WRITE_A ) ) | kChannel[m_channelDraw];
+        InPrepassView = UINT16_MAX;
+    }
     if( !m_lighting.BackfaceCulling ) state &= ~BGFX_STATE_CULL_MASK;
     if( m_lighting.Wireframe )
     {
@@ -4093,9 +4123,16 @@ bgfx::ProgramHandle BGFXRenderer::BindMeshDrawState( const Moonlight::MeshComman
             // goes on now (and again below, after the renderer's other bindings, as always). A
             // material's own program may read its uniforms in either stage, so it always does.
             bgfx::setUniform( u_eraParams, m_lighting.EraParams );
+            // And places them by the material's stretch (StandardMaterial::Stretch). Use() binds
+            // that too, so it is one or the other: bgfx's debug build is fatal on a uniform set
+            // twice in one draw.
             if( drops || !standard )
             {
                 material.Use();
+            }
+            else
+            {
+                material.BindVertexState();
             }
             bgfx::setState( ( state & ~( BGFX_STATE_WRITE_RGB | BGFX_STATE_WRITE_A | BGFX_STATE_DEPTH_TEST_MASK | BGFX_STATE_BLEND_MASK ) ) | BGFX_STATE_WRITE_Z | BGFX_STATE_DEPTH_TEST_LESS );
             const uint8_t discard = InDepthOnly ? BGFX_DISCARD_ALL : BGFX_DISCARD_NONE;
@@ -4156,7 +4193,10 @@ bgfx::ProgramHandle BGFXRenderer::BindMeshDrawState( const Moonlight::MeshComman
     BindLighting();
     m_lighting.FogForward[1] = 0.f;
 
+    // (Use binds the vertex state for this channel draw, when it is one: once a draw.)
+    material.SetChannelDraw( m_channelDraw );
     material.Use();
+    material.SetChannelDraw( -1 );
 
     bgfx::setState( state );
 
@@ -4438,10 +4478,27 @@ void BGFXRenderer::RenderSkinnedMesh( bgfx::ViewId id, const Moonlight::MeshComm
 
     // Materials without a skinned program draw the bind pose.
     const bool skinned = bgfx::isValid( mesh.MeshMaterial->GetSkinnedProgram() ) && bgfx::isValid( mesh.SingleMesh->GetSkinBuffer() );
-    bgfx::setInstanceDataBuffer( &idb );
-    const bgfx::ProgramHandle program = BindMeshDrawState( mesh, state, InPrepassView, skinned );
-    SubmitMeshDraw( id, program );
-    CountTriangles( id, mesh );
+    const int draws = ChannelDraws( mesh, state );
+    for( int draw = 0; draw < draws; ++draw )
+    {
+        m_channelDraw = draws > 1 ? draw : -1;
+        bgfx::setInstanceDataBuffer( &idb );
+        const bgfx::ProgramHandle program = BindMeshDrawState( mesh, state, InPrepassView, skinned );
+        SubmitMeshDraw( id, program );
+        CountTriangles( id, mesh );
+    }
+    m_channelDraw = -1;
+}
+
+
+int BGFXRenderer::ChannelDraws( const Moonlight::MeshCommand& InMesh, uint64_t InState ) const
+{
+    // Solid surfaces only: a blended one draws once, as do the wireframe and the shell's depth.
+    if( m_lighting.Wireframe || m_shellDepth || ( InMesh.MeshMaterial->GetRenderState( InState ) & BGFX_STATE_BLEND_MASK ) != 0 )
+    {
+        return 1;
+    }
+    return std::clamp( InMesh.MeshMaterial->GetChannelDraws(), 1, 3 );
 }
 
 
@@ -4576,11 +4633,18 @@ void BGFXRenderer::RenderMeshInstanced( bgfx::ViewId id, const Moonlight::MeshCo
         std::memcpy( idb.data, transforms + offset, (size_t)available * kInstanceStride );
 
         // The instance data first: a depth prepass submit inside BindMeshDrawState shares it.
-        bgfx::setInstanceDataBuffer( &idb );
-        bgfx::ProgramHandle program = BindMeshDrawState( representative, state, InPrepassView, false, available );
+        // (Once for each colour channel when the material's surface is split.)
+        const int draws = ChannelDraws( representative, state );
+        for( int draw = 0; draw < draws; ++draw )
+        {
+            m_channelDraw = draws > 1 ? draw : -1;
+            bgfx::setInstanceDataBuffer( &idb );
+            bgfx::ProgramHandle program = BindMeshDrawState( representative, state, InPrepassView, false, available );
 
-        SubmitMeshDraw( id, program );
-        CountTriangles( id, representative, available );
+            SubmitMeshDraw( id, program );
+            CountTriangles( id, representative, available );
+        }
+        m_channelDraw = -1;
 
         offset += available;
         remaining -= available;
@@ -4862,7 +4926,8 @@ void Moonlight::FillMeshCommand( MeshCommand& OutCommand, MeshData* InMesh, cons
     {
         OutCommand.IsTransparent = InMaterial->IsTransparent();
         OutCommand.IsShell = OutCommand.IsTransparent && InMaterial->IsShell();
-        OutCommand.SupportsInstancing = InMaterial->SupportsInstancing;
+        // (A solid surface drawn once for each colour channel is drawn on its own.)
+        OutCommand.SupportsInstancing = InMaterial->SupportsInstancing && ( OutCommand.IsTransparent || InMaterial->GetChannelDraws() == 1 );
         OutCommand.BatchKey = InMaterial->GetInstanceBatchKey();
         OutCommand.AlphaCutoff = InMaterial->GetAlphaCutoff();
         OutCommand.CustomShadow = bgfx::isValid( InMaterial->GetShadowProgram( false ) );

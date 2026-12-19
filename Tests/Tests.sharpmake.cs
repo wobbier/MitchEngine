@@ -34,6 +34,7 @@ public class EngineTests : BaseProject
         conf.SolutionFolder = "Apps";
 
         conf.IncludePaths.Add("[project.SourceRootPath]");
+        conf.IncludePaths.Add(Path.Combine("[project.SharpmakeCsPath]", "../Modules/Havana/Source"));
         conf.IncludePaths.Add(Path.Combine("[project.SharpmakeCsPath]", "../ThirdParty/doctest"));
         // The Havana sources compiled in above include their headers from Havana's Source root
         // ("Utils/EditorConfig.h"); in a game's solution the game's editor module supplied it.

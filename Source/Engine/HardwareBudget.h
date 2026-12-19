@@ -63,6 +63,7 @@ struct HardwareProfile
         bool DepthPrepass = true;       // off for a target whose depth prepass misrenders or doesn't pay
         bool Compute = true;            // off for a target without compute shaders; systems use their non-compute fallback
         float MaxRenderScale = 0.f;     // cameras' render scale ceiling (0 = no cap)
+        float MaxCloudQuality = 0.f;    // procedural skies' CloudQuality ceiling (0 = no cap; 1 is the standard)
     };
     FeatureCaps Caps;
 

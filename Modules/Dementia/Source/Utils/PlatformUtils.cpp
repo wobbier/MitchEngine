@@ -70,12 +70,10 @@ void PlatformUtils::SystemCall( const Path& inFilePath, const std::string& inArg
     ( void )inArgs;
     ( void )inRunFromDirectory;
 #elif USING( ME_PLATFORM_WIN64 )
-    auto p = std::filesystem::current_path();
-    std::string ProgramPath( std::string( p.generic_string() ) );
-    if( inFilePath.IsFile && inRunFromDirectory )
-    {
-        SetCurrentDirectory( StringUtils::ToWString( inFilePath.GetDirectoryString() ).c_str() );
-    }
+    // Background cooks overlap. Changing the process directory races every relative file read.
+    const std::wstring directory = inFilePath.IsFile && inRunFromDirectory
+        ? StringUtils::ToWString( inFilePath.GetDirectoryString() ) : std::wstring{};
+    std::wstring command = L"\"" + StringUtils::ToWString( inFilePath.FullPath ) + L"\" " + StringUtils::ToWString( inArgs );
 
     STARTUPINFO si;
     PROCESS_INFORMATION pi;
@@ -83,7 +81,8 @@ void PlatformUtils::SystemCall( const Path& inFilePath, const std::string& inArg
     si.cb = sizeof( si );
     ZeroMemory( &pi, sizeof( pi ) );
 
-    if( !CreateProcessW( StringUtils::ToWString( inFilePath.FullPath ).c_str(), &StringUtils::ToWString( inArgs )[0], NULL, NULL, FALSE, 0, NULL, NULL, &si, &pi ) )
+    if( !CreateProcessW( StringUtils::ToWString( inFilePath.FullPath ).c_str(), command.data(), NULL, NULL, FALSE, 0, NULL,
+        directory.empty() ? nullptr : directory.c_str(), &si, &pi ) )
     {
         printf( "CreateProcess failed (%d).\n", GetLastError() );
         throw std::exception( "Could not create child process" );
@@ -93,7 +92,6 @@ void PlatformUtils::SystemCall( const Path& inFilePath, const std::string& inArg
 
     CloseHandle( pi.hProcess );
     CloseHandle( pi.hThread );
-    SetCurrentDirectory( StringUtils::ToWString( ProgramPath ).c_str() );
 #elif USING( ME_PLATFORM_LINUX ) || USING( ME_PLATFORM_MACOS )
     ( void )inRunFromDirectory;
     std::string progArgs = "\"" + inFilePath.FullPath + "\" " + inArgs;

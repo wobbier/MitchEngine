@@ -74,6 +74,7 @@ void StandardMaterial::Init()
         u_emissive = bgfx::createUniform( "u_emissive", bgfx::UniformType::Vec4 );
         u_uvTransform = bgfx::createUniform( "u_uvTransform", bgfx::UniformType::Vec4 );
         u_pbrTextureParams = bgfx::createUniform( "u_pbrTextureParams", bgfx::UniformType::Vec4 );
+        u_stretch = bgfx::createUniform( "u_stretch", bgfx::UniformType::Vec4, 5 );
     }
 }
 
@@ -91,6 +92,46 @@ void StandardMaterial::Use()
     bgfx::setUniform( u_uvTransform, uvTransform );
     const float maps[4] = { GetTexture( Moonlight::TextureType::Metallic ) ? 1.f : 0.f, GetTexture( Moonlight::TextureType::Roughness ) ? 1.f : 0.f, InvertRoughness ? 1.f : 0.f, Rim };
     bgfx::setUniform( u_pbrTextureParams, maps );
+    BindVertexState( GetChannelDraw() );
+}
+
+
+void StandardMaterial::BindVertexState( int InChannel )
+{
+    // With every draw, stretched or not: a uniform left unset keeps the last draw's value.
+    float stretch[20];
+    GetStretch().Pack( stretch, InChannel );
+    bgfx::setUniform( u_stretch, stretch, 5 );
+}
+
+
+int StandardMaterial::GetChannelDraws() const
+{
+    return Stretch > 0.f && StretchSplit != 0.f ? GetStretch().Channels() : 1;
+}
+
+
+Moonlight::VertexStretch StandardMaterial::GetStretch() const
+{
+    Moonlight::VertexStretch stretch = Moonlight::VertexStretch::Make( StretchToward.InternalVector, StretchCentre.InternalVector, Stretch, StretchGradient, StretchThin );
+    stretch.Split = StretchSplit;
+    stretch.Twist = StretchTwist;
+    stretch.Gathered = StretchGathered;
+    stretch.Gather = StretchGather.InternalVector;
+    stretch.GatherReach = StretchGatherReach;
+    stretch.GatherFrom = StretchGatherFrom;
+    stretch.GatherSwirl = StretchGatherSwirl;
+    stretch.GatherRun = StretchGatherRun;
+    return stretch;
+}
+
+
+void StandardMaterial::ExpandBounds( AABB& ioWorldBounds ) const
+{
+    if( Stretch > 0.f )
+    {
+        GetStretch().Expand( ioWorldBounds );
+    }
 }
 
 
@@ -166,6 +207,44 @@ void StandardMaterial::SetShell( bool InValue )
 }
 
 
+void StandardMaterial::SetStretch( float InAmount, const Vector3& InCentre, const Vector3& InToward )
+{
+    SetDrawValue( Stretch, std::max( InAmount, 0.f ) );
+    SetDrawValue( StretchCentre, InCentre );
+    SetDrawValue( StretchToward, InToward );
+}
+
+
+void StandardMaterial::SetStretchGradient( float InValue )
+{
+    SetDrawValue( StretchGradient, InValue );
+}
+
+
+void StandardMaterial::SetStretchThin( float InValue )
+{
+    SetDrawValue( StretchThin, InValue );
+}
+
+
+void StandardMaterial::SetStretchSplit( float InMetres, float InTwist )
+{
+    SetDrawValue( StretchSplit, std::max( InMetres, 0.f ) );
+    SetDrawValue( StretchTwist, InTwist );
+}
+
+
+void StandardMaterial::SetStretchGather( float InAmount, const Vector3& InPoint, float InReach, float InFrom, float InSwirl, float InRun )
+{
+    SetDrawValue( StretchGathered, std::clamp( InAmount, 0.f, 1.f ) );
+    SetDrawValue( StretchGather, InPoint );
+    SetDrawValue( StretchGatherReach, InReach );
+    SetDrawValue( StretchGatherFrom, std::min( InFrom, InReach - 0.01f ) );
+    SetDrawValue( StretchGatherSwirl, InSwirl );
+    SetDrawValue( StretchGatherRun, std::max( InRun, 0.f ) );
+}
+
+
 uint64_t StandardMaterial::GetInstanceBatchKey() const
 {
     uint64_t h = Material::GetInstanceBatchKey();
@@ -183,6 +262,14 @@ uint64_t StandardMaterial::GetInstanceBatchKey() const
     for( float value : { Opacity, Metallic, Roughness, NormalStrength, OcclusionStrength, EmissiveColor.x, EmissiveColor.y, EmissiveColor.z, EmissiveIntensity, AlphaCutoff, Rim } )
     {
         h = Mix( h, FloatBits( value ) );
+    }
+    // (A stretched material only batches with one stretched the same way about the same point.)
+    if( Stretch > 0.f )
+    {
+        for( float value : { Stretch, StretchGradient, StretchThin, StretchCentre.x, StretchCentre.y, StretchCentre.z, StretchToward.x, StretchToward.y, StretchToward.z, StretchSplit, StretchTwist, StretchGathered, StretchGather.x, StretchGather.y, StretchGather.z, StretchGatherReach, StretchGatherFrom, StretchGatherSwirl, StretchGatherRun } )
+        {
+            h = Mix( h, FloatBits( value ) );
+        }
     }
     return h;
 }
@@ -208,6 +295,34 @@ void StandardMaterial::OnSerialize( json& OutJson )
     {
         OutJson["Shell"] = Shell;
     }
+    if( Stretch != 0.f )
+    {
+        OutJson["Stretch"] = Stretch;
+        OutJson["StretchGradient"] = StretchGradient;
+        OutJson["StretchThin"] = StretchThin;
+        OutJson["StretchCentre"] = { StretchCentre.x, StretchCentre.y, StretchCentre.z };
+        OutJson["StretchToward"] = { StretchToward.x, StretchToward.y, StretchToward.z };
+        if( StretchSplit != 0.f )
+        {
+            OutJson["StretchSplit"] = StretchSplit;
+            OutJson["StretchTwist"] = StretchTwist;
+        }
+        if( StretchGathered != 0.f )
+        {
+            OutJson["StretchGathered"] = StretchGathered;
+            OutJson["StretchGather"] = { StretchGather.x, StretchGather.y, StretchGather.z };
+            OutJson["StretchGatherReach"] = StretchGatherReach;
+            OutJson["StretchGatherFrom"] = StretchGatherFrom;
+            if( StretchGatherSwirl != 0.f )
+            {
+                OutJson["StretchGatherSwirl"] = StretchGatherSwirl;
+            }
+            if( StretchGatherRun != 1.f )
+            {
+                OutJson["StretchGatherRun"] = StretchGatherRun;
+            }
+        }
+    }
 }
 
 
@@ -225,6 +340,15 @@ void StandardMaterial::OnDeserialize( const json& InJson )
     SetInvertRoughness( InJson.value( "InvertRoughness", InvertRoughness ) );
     SetRim( ReadFloat( InJson, "Rim", Rim ) );
     SetShell( InJson.value( "Shell", false ) );
+    const auto point = [&InJson]( const char* InKey, const Vector3& InDefault ) {
+        auto found = InJson.find( InKey );
+        return found != InJson.end() && found->is_array() && found->size() == 3 ? Vector3( ( *found )[0].get<float>(), ( *found )[1].get<float>(), ( *found )[2].get<float>() ) : InDefault;
+    };
+    SetStretch( ReadFloat( InJson, "Stretch", 0.f ), point( "StretchCentre", Vector3( 0.f, 0.f, 0.f ) ), point( "StretchToward", Vector3( 0.f, 0.f, 0.f ) ) );
+    SetStretchGradient( ReadFloat( InJson, "StretchGradient", 0.35f ) );
+    SetStretchThin( ReadFloat( InJson, "StretchThin", 0.5f ) );
+    SetStretchSplit( ReadFloat( InJson, "StretchSplit", 0.f ), ReadFloat( InJson, "StretchTwist", 0.f ) );
+    SetStretchGather( ReadFloat( InJson, "StretchGathered", 0.f ), point( "StretchGather", Vector3( 0.f, 0.f, 0.f ) ), ReadFloat( InJson, "StretchGatherReach", 1.f ), ReadFloat( InJson, "StretchGatherFrom", 0.f ), ReadFloat( InJson, "StretchGatherSwirl", 0.f ), ReadFloat( InJson, "StretchGatherRun", 1.f ) );
     auto emissive = InJson.find( "EmissiveColor" );
     if( emissive != InJson.end() && emissive->is_array() && emissive->size() == 3 )
     {
@@ -309,6 +433,116 @@ void StandardMaterial::OnEditorInspect()
     if( ImGui::IsItemHovered() )
     {
         ImGui::SetTooltip( "Transparent materials only: draw just the outermost surface, so the mesh's far side and inside faces don't show through it" );
+    }
+    // The stretch: drawn out toward a world point and thinned (usually driven from code).
+    HavanaUtils::Label( "Stretch" );
+    float stretch = Stretch;
+    if( ImGui::DragFloat( "##Stretch", &stretch, 0.05f, 0.f, 50.f, "%.2f" ) )
+    {
+        SetStretch( stretch, StretchCentre, StretchToward );
+    }
+    if( ImGui::IsItemHovered() )
+    {
+        ImGui::SetTooltip( "Draws the surface out toward Stretch Toward and thins it: how many of its own lengths are added at Stretch Centre (0 = off)" );
+    }
+    if( Stretch > 0.f )
+    {
+        HavanaUtils::Label( "Stretch Centre" );
+        Vector3 centre = StretchCentre;
+        if( ImGui::DragFloat3( "##StretchCentre", &centre.x, 0.05f ) )
+        {
+            SetStretch( Stretch, centre, StretchToward );
+        }
+        HavanaUtils::Label( "Stretch Toward" );
+        Vector3 toward = StretchToward;
+        if( ImGui::DragFloat3( "##StretchToward", &toward.x, 0.05f ) )
+        {
+            SetStretch( Stretch, StretchCentre, toward );
+        }
+        HavanaUtils::Label( "Stretch Gradient" );
+        float gradient = StretchGradient;
+        if( ImGui::DragFloat( "##StretchGradient", &gradient, 0.01f, -2.f, 2.f, "%.2f /m" ) )
+        {
+            SetStretchGradient( gradient );
+        }
+        HavanaUtils::Label( "Stretch Thinning" );
+        float thin = StretchThin;
+        if( ImGui::DragFloat( "##StretchThin", &thin, 0.01f, 0.f, 2.f, "%.2f" ) )
+        {
+            SetStretchThin( thin );
+        }
+        HavanaUtils::Label( "Stretch Split" );
+        float split = StretchSplit;
+        if( ImGui::DragFloat( "##StretchSplit", &split, 0.002f, 0.f, 2.f, "%.3f m" ) )
+        {
+            SetStretchSplit( split, StretchTwist );
+        }
+        if( ImGui::IsItemHovered() )
+        {
+            ImGui::SetTooltip( "Parts the stretched surface's colours: red this far to one side, blue to the other (solid surfaces; two more draws of the mesh)" );
+        }
+        HavanaUtils::Label( "Stretch Twist" );
+        float twist = StretchTwist;
+        if( ImGui::DragFloat( "##StretchTwist", &twist, 0.005f, -4.f, 4.f, "%.3f turns/m" ) )
+        {
+            SetStretchSplit( StretchSplit, twist );
+        }
+        HavanaUtils::Label( "Stretch Gathered" );
+        float gathered = StretchGathered;
+        if( ImGui::SliderFloat( "##StretchGathered", &gathered, 0.f, 1.f ) )
+        {
+            SetStretchGather( gathered, StretchGather, StretchGatherReach, StretchGatherFrom, StretchGatherSwirl, StretchGatherRun );
+        }
+        if( ImGui::IsItemHovered() )
+        {
+            ImGui::SetTooltip( "Closes what is drawn out on the line to Stretch Gather: surfaces gathered at the same point meet there" );
+        }
+        HavanaUtils::Label( "Stretch Gather" );
+        Vector3 gather = StretchGather;
+        if( ImGui::DragFloat3( "##StretchGather", &gather.x, 0.05f ) )
+        {
+            SetStretchGather( StretchGathered, gather, StretchGatherReach, StretchGatherFrom, StretchGatherSwirl, StretchGatherRun );
+        }
+        HavanaUtils::Label( "Stretch Gather Reach" );
+        float reach = StretchGatherReach;
+        if( ImGui::DragFloat( "##StretchGatherReach", &reach, 0.01f, -8.f, 8.f, "%.2f m" ) )
+        {
+            SetStretchGather( StretchGathered, StretchGather, reach, StretchGatherFrom, StretchGatherSwirl, StretchGatherRun );
+        }
+        if( ImGui::IsItemHovered() )
+        {
+            ImGui::SetTooltip( "How far ahead of Stretch Centre, unstretched, the part of the surface is that lands on Stretch Gather" );
+        }
+        HavanaUtils::Label( "Stretch Gather From" );
+        float from = StretchGatherFrom;
+        if( ImGui::DragFloat( "##StretchGatherFrom", &from, 0.01f, -8.f, 8.f, "%.2f m" ) )
+        {
+            SetStretchGather( StretchGathered, StretchGather, StretchGatherReach, from, StretchGatherSwirl, StretchGatherRun );
+        }
+        if( ImGui::IsItemHovered() )
+        {
+            ImGui::SetTooltip( "Where the gather starts: how far ahead of Stretch Centre, unstretched (negative: behind it). What is further back stays put" );
+        }
+        HavanaUtils::Label( "Stretch Gather Swirl" );
+        float swirl = StretchGatherSwirl;
+        if( ImGui::DragFloat( "##StretchGatherSwirl", &swirl, 0.01f, -8.f, 8.f, "%.2f turns" ) )
+        {
+            SetStretchGather( StretchGathered, StretchGather, StretchGatherReach, StretchGatherFrom, swirl, StretchGatherRun );
+        }
+        if( ImGui::IsItemHovered() )
+        {
+            ImGui::SetTooltip( "Winds the way in to Stretch Gather round the line through it: a spiral that tightens onto the point" );
+        }
+        HavanaUtils::Label( "Stretch Gather Run" );
+        float run = StretchGatherRun;
+        if( ImGui::DragFloat( "##StretchGatherRun", &run, 0.05f, 0.f, 100.f, "%.2f x" ) )
+        {
+            SetStretchGather( StretchGathered, StretchGather, StretchGatherReach, StretchGatherFrom, StretchGatherSwirl, run );
+        }
+        if( ImGui::IsItemHovered() )
+        {
+            ImGui::SetTooltip( "How many times as far what is past Stretch Gather runs on from it: one long line out of the point" );
+        }
     }
 }
 #endif

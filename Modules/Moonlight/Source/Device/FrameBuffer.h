@@ -113,16 +113,30 @@ namespace Moonlight
         Mip DoFSplitOutput; // allocated only for the second split-diopter lens
         void EnsureDepthOfFieldTargets( bool InSplit = false );
 
-        // Procedural sky clouds (created on first use): half resolution, rgb in-scattering and a
-        // transmittance, accumulated over frames (ping-pong with the history they blend).
+        // Procedural sky clouds (created on first use): rgb in-scattering and a transmittance at
+        // a share of this buffer's resolution (half, at the standard cloud quality), accumulated
+        // over frames (ping-pong with the history they blend).
         Mip CloudHistory[2];
+        bgfx::TextureHandle CloudDistance[2] = { BGFX_INVALID_HANDLE, BGFX_INVALID_HANDLE };   // 1 / km to the cloud in each of their texels (their framebuffers' second attachment)
+        // Each frame's marched samples, half that size again (one texel to a 2x2 block of the
+        // picture), which the picture is resolved from.
+        Mip CloudMarched;
+        bgfx::TextureHandle CloudMarchedDistance = BGFX_INVALID_HANDLE;
         uint32_t CloudIndex = 0;            // the target written last
         bool CloudValid = false;            // CloudHistory[CloudIndex] holds last frame's clouds
-        static constexpr int kCloudSkyValues = 17;
+        static constexpr int kCloudSkyValues = 21;
         float CloudSky[kCloudSkyValues] = {}; // the sky the history was marched under (DynamicSky::RenderClouds drops it on a jump)
+        float CloudPreviousWind[2] = {};    // how far the wind had carried the clouds then (km)
         uint32_t CloudFrame = 0;            // position in the sub-pixel jitter sequence
         float CloudPreviousBasis[9] = {};   // last frame's right / tan, up / tan, forward (see DynamicSky)
-        void EnsureCloudTargets();
+        float CloudPreviousPosition[3] = {};    // and where the camera was (world metres)
+        float CloudPreviousTravel[3] = {};      // and how far it had come in that frame
+        uint32_t CloudRefresh = 0;          // frames left in which a marched sample counts for more of its pixel (after a camera cut)
+        // Makes the target the next picture is drawn to (the one not written last) InScale of
+        // this buffer's size, and the marched samples' half that. The other keeps the size it
+        // has, so a picture that changes size is still drawn over the one before it.
+        void EnsureCloudTargets( float InScale );
+        static uint16_t CloudTargetSize( uint32_t InSize, float InScale );
         // Shader graph post-process passes (created on first use): ping-pong targets for passes on
         // the HDR scene (RGBA16F) and on the display image (RGBA8).
         Mip GraphHdr[2];

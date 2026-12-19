@@ -33,6 +33,10 @@ void main()
 			if (depth >= 1.0) continue;
 			float z = aoViewPosition(depthUv, depth).z;
 			float w = exp2(-dot(offset, offset) * 0.5) * aoDepthWeight(centerZ, z);
+			// The centre always counts in full. Its depth reconstructed a second time can differ from
+			// centerZ by more than the tolerance far off (the compiler need not evaluate the two the
+			// same way), and with every weight rejected the result fell to the 1e-5 floor's black.
+			if (x == 0 && y == 0) w = 1.0;
 			sum += texture2DLod(s_input0, uv, 0.0).r * w;
 			weights += w;
 		}

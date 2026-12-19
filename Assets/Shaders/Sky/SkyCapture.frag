@@ -14,7 +14,8 @@ void main()
 	if (u_skyCamera.w > 0.5)
 	{
 		vec3 origin = vec3(u_skyCamera.x, SKY_BOTTOM_RADIUS + u_skyCamera.y, u_skyCamera.z);
-		vec4 clouds = cloudMarch(origin, dir, 0.5);
+		float distance;
+		vec4 clouds = cloudMarch(origin, dir, 0.5, distance);
 		color = color * clouds.a + clouds.rgb;
 	}
 	gl_FragColor = vec4(color, 1.0);

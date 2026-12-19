@@ -98,3 +98,50 @@ TEST_CASE( "Fog caps: profiles and quality presets carry MaxVolumetricLightSampl
     CHECK( budget.GetEffectiveCaps().MaxVolumetricLightSamples == 2 );
     CHECK( budget.GetEffectiveCaps().MaxFroxelRows == 80 );
 }
+
+
+TEST_CASE( "Sky cloud quality cap: profiles and quality presets carry MaxCloudQuality to the effective caps" )
+{
+    RestoreFogBudget restore;
+    HardwareBudget& budget = HardwareBudget::Get();
+    budget.ReloadProfiles();
+
+    // The engine's own data: half the standard on the Steam Deck and Low, the standard on
+    // Medium, twice it on High, and whatever a sky asks for on Ultra.
+    const HardwareProfile* deck = nullptr;
+    for( const HardwareProfile& profile : budget.GetProfiles() )
+    {
+        deck = profile.Name == "Steam Deck" ? &profile : deck;
+    }
+    REQUIRE( deck != nullptr );
+    CHECK( deck->Caps.MaxCloudQuality == doctest::Approx( 0.5f ) );
+    REQUIRE( budget.FindQualityPreset( "Low" ) != nullptr );
+    CHECK( budget.FindQualityPreset( "Low" )->Caps.MaxCloudQuality == doctest::Approx( 0.5f ) );
+    REQUIRE( budget.FindQualityPreset( "Medium" ) != nullptr );
+    CHECK( budget.FindQualityPreset( "Medium" )->Caps.MaxCloudQuality == doctest::Approx( 1.f ) );
+    REQUIRE( budget.FindQualityPreset( "High" ) != nullptr );
+    CHECK( budget.FindQualityPreset( "High" )->Caps.MaxCloudQuality == doctest::Approx( 2.f ) );
+    REQUIRE( budget.FindQualityPreset( "Ultra" ) != nullptr );
+    CHECK( budget.FindQualityPreset( "Ultra" )->Caps.MaxCloudQuality == 0.f );
+
+    REQUIRE( budget.AddProfiles( json::parse( R"({
+        "Profiles": [ { "Name": "Cloud Probe Target", "Caps": { "MaxCloudQuality": 1.5 } } ],
+        "QualityPresets": [ { "Name": "Cloud Probe Preset", "Caps": { "MaxCloudQuality": 3 } }, { "Name": "Cloud Probe Open" } ] })" ), "test" ) );
+
+    // Nothing picked: no cap.
+    CHECK( budget.GetEffectiveCaps().MaxCloudQuality == 0.f );
+    // An enforced profile alone, then with a looser preset (the stricter wins), then with one
+    // that has no cap of its own.
+    budget.SetActiveProfile( "Cloud Probe Target" );
+    budget.SetEnforced( true );
+    CHECK( budget.GetEffectiveCaps().MaxCloudQuality == doctest::Approx( 1.5f ) );
+    CHECK( budget.SetQualityPreset( "Cloud Probe Preset" ) );
+    CHECK( budget.GetEffectiveCaps().MaxCloudQuality == doctest::Approx( 1.5f ) );
+    CHECK( budget.SetQualityPreset( "Cloud Probe Open" ) );
+    CHECK( budget.GetEffectiveCaps().MaxCloudQuality == doctest::Approx( 1.5f ) );
+    // Not enforced: only the preset's.
+    budget.SetEnforced( false );
+    CHECK( budget.GetEffectiveCaps().MaxCloudQuality == 0.f );
+    CHECK( budget.SetQualityPreset( "Cloud Probe Preset" ) );
+    CHECK( budget.GetEffectiveCaps().MaxCloudQuality == doctest::Approx( 3.f ) );
+}

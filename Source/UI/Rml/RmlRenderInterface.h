@@ -30,8 +30,11 @@ public:
     void Shutdown();
 
     // Points the interface at its view and render target for this frame and resets per-frame
-    // state. An invalid target means the backbuffer (tests).
-    void BeginFrame( bgfx::ViewId InView, uint16_t InWidth, uint16_t InHeight, bgfx::FrameBufferHandle InTarget = BGFX_INVALID_HANDLE );
+    // state. An invalid target means the backbuffer (tests). An offscreen target clears to
+    // InClearRgba (0xRRGGBBAA, premultiplied; transparent by default). InFlipVertical draws the
+    // page upside down, for a target sampled by a mesh whose texture coordinates run bottom-up.
+    // Call it once per context per frame, each context on its own view.
+    void BeginFrame( bgfx::ViewId InView, uint16_t InWidth, uint16_t InHeight, bgfx::FrameBufferHandle InTarget = BGFX_INVALID_HANDLE, uint32_t InClearRgba = 0, bool InFlipVertical = false );
 
     Rml::CompiledGeometryHandle CompileGeometry( Rml::Span<const Rml::Vertex> InVertices, Rml::Span<const int> InIndices ) override;
     void RenderGeometry( Rml::CompiledGeometryHandle InGeometry, Rml::Vector2f InTranslation, Rml::TextureHandle InTexture ) override;
@@ -122,6 +125,7 @@ private:
     bgfx::ViewId m_view = 0;
     uint16_t m_width = 0;
     uint16_t m_height = 0;
+    bool m_flipVertical = false;
 
     bool m_scissorEnabled = false;
     Rml::Rectanglei m_scissor = Rml::Rectanglei::MakeInvalid();

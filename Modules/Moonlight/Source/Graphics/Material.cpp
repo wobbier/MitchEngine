@@ -135,7 +135,8 @@ namespace Moonlight
         }
         for( unsigned int type = 0; type < TextureType::Count; ++type )
         {
-            auto texture = Textures[type];
+            // A covered slot saves the texture it covers (CoverTexture).
+            auto texture = ( m_coveredMask & ( 1u << type ) ) != 0 ? m_coveredTextures[type] : Textures[type];
             if( texture )
             {
                 json& savedTexture = OutJson["Textures"][Texture::ToString( static_cast<TextureType>( type ) )];
@@ -223,6 +224,43 @@ namespace Moonlight
             Textures[textureType] = std::move( loadedTexture );
             MarkChanged();
         }
+    }
+
+
+    void Material::CoverTexture( TextureType InType, std::shared_ptr<Moonlight::Texture> InTexture )
+    {
+        if( InType < 0 || InType >= TextureType::Count )
+        {
+            return;
+        }
+        if( m_coveredTextures.empty() )
+        {
+            m_coveredTextures.assign( TextureType::Count, nullptr );
+        }
+        if( !IsTextureCovered( InType ) )
+        {
+            m_coveredTextures[InType] = Textures[InType];
+            m_coveredMask |= 1u << InType;
+        }
+        SetTexture( InType, std::move( InTexture ) );
+    }
+
+
+    void Material::UncoverTexture( TextureType InType )
+    {
+        if( !IsTextureCovered( InType ) )
+        {
+            return;
+        }
+        m_coveredMask &= ~( 1u << InType );
+        SetTexture( InType, std::move( m_coveredTextures[InType] ) );
+        m_coveredTextures[InType] = nullptr;
+    }
+
+
+    bool Material::IsTextureCovered( TextureType InType ) const
+    {
+        return InType >= 0 && InType < TextureType::Count && ( m_coveredMask & ( 1u << InType ) ) != 0;
     }
 
 

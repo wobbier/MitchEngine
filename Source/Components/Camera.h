@@ -130,6 +130,10 @@ public:
     bool HasPartialViewport() const;
     // OutputSize scaled by the viewport rect: the size this camera actually renders at.
     Vector2 GetViewportSize() const;
+    // The world-space ray through a point of this camera's image, in pixels of GetViewportSize
+    // (top-left origin): the mouse ray for picking. False (and a ray down +Z) when the camera has
+    // no size yet. WorldToCamera is last update's view, as the renderer drew it.
+    bool ScreenToRay( const Vector2& InScreen, Vector3& OutOrigin, Vector3& OutDirection ) const;
 
     const int GetCameraId() const;
 

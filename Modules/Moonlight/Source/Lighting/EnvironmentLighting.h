@@ -55,6 +55,8 @@ namespace Moonlight
         // one is ready.
         const Probe* Prepare( ViewAllocator& InViews, const CameraData& InCamera, DynamicSky* InSky, uint64_t InFrame );
 
+        // rg the split-sum BRDF; b is lent to the procedural sky for its cloud shadow map.
+        static constexpr uint16_t kBrdfLutSize = 128;
         bgfx::TextureHandle GetBrdfLut() const { return m_brdfLut; }
         bgfx::TextureHandle GetFallbackCube() const { return m_fallbackCube; }
         bool IsBrdfLutReady() const { return m_brdfReady; }

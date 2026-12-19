@@ -625,9 +625,45 @@ TEST_CASE( "Camera: procedural sky settings round-trip independently of the rend
     other.ClearType = Moonlight::ClearColorType::Procedural;
     CHECK( other.GetSkySettings().Time == doctest::Approx( 6.25f ) );
 
+    // The clouds' heaps, the high deck, the north offset and the cloud shadows travel with it.
+    Camera clouds;
+    clouds.Deserialize( json{
+        { "ClearType", "Procedural" },
+        { "ProceduralSky", { { "CloudHeaps", 0.7f }, { "CloudHeapHeight", 2600.f }, { "CloudHeapClearing", 1.f }, { "HighCloud", 0.35f }, { "HighCloudAltitude", 8000.f }, { "NorthOffset", 196.f }, { "CloudShadows", false }, { "CloudQuality", 2.5f } } }
+    } );
+    json cloudy;
+    clouds.Serialize( cloudy );
+    Camera cloudsRestored;
+    cloudsRestored.Deserialize( cloudy );
+    CHECK( cloudsRestored.ProceduralSky.CloudHeaps == doctest::Approx( 0.7f ) );
+    CHECK( cloudsRestored.ProceduralSky.CloudHeapHeight == doctest::Approx( 2600.f ) );
+    CHECK( cloudsRestored.ProceduralSky.CloudHeapClearing == doctest::Approx( 1.f ) );
+    CHECK( cloudsRestored.ProceduralSky.CloudQuality == doctest::Approx( 2.5f ) );
+    CHECK( cloudsRestored.ProceduralSky.HighCloud == doctest::Approx( 0.35f ) );
+    CHECK( cloudsRestored.ProceduralSky.HighCloudAltitude == doctest::Approx( 8000.f ) );
+    CHECK( cloudsRestored.ProceduralSky.NorthOffset == doctest::Approx( 196.f ) );
+    CHECK_FALSE( cloudsRestored.ProceduralSky.CloudShadows );
+
+    // And the ground's colour.
+    Camera grounded;
+    grounded.ClearType = Moonlight::ClearColorType::Procedural;
+    grounded.ProceduralSky.GroundColor = Vector3( 0.09f, 0.12f, 0.06f );
+    json ground;
+    grounded.Serialize( ground );
+    Camera groundRestored;
+    groundRestored.Deserialize( ground );
+    CHECK( groundRestored.ProceduralSky.GroundColor.x == doctest::Approx( 0.09f ) );
+    CHECK( groundRestored.ProceduralSky.GroundColor.y == doctest::Approx( 0.12f ) );
+    CHECK( groundRestored.ProceduralSky.GroundColor.z == doctest::Approx( 0.06f ) );
+
     // Older scenes have no sky data and retain the original renderer defaults.
     Camera legacy;
     legacy.Deserialize( json{ { "ClearType", "Procedural" } } );
+    CHECK( legacy.ProceduralSky.CloudHeaps == doctest::Approx( 0.f ) );
+    CHECK( legacy.ProceduralSky.GroundColor.y == doctest::Approx( 0.3f ) );
+    CHECK( legacy.ProceduralSky.HighCloud == doctest::Approx( 0.f ) );
+    CHECK( legacy.ProceduralSky.NorthOffset == doctest::Approx( 0.f ) );
+    CHECK( legacy.ProceduralSky.CloudShadows );
     CHECK( legacy.ProceduralSky.Time == doctest::Approx( 15.f ) );
     CHECK( legacy.ProceduralSky.TimeScale == doctest::Approx( 0.f ) );
     CHECK( legacy.ProceduralSky.Latitude == doctest::Approx( -6.f ) );

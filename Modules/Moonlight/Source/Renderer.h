@@ -343,6 +343,7 @@ public:
         bool DepthPrepass = true;            // off: opaque meshes draw once, testing and writing depth themselves
         bool Compute = true;                 // off: systems with a compute path use their non-compute fallback
         float MaxRenderScale = 0.f;          // cameras' render scale ceiling (0 = no cap)
+        float MaxCloudQuality = 0.f;         // procedural skies' CloudQuality ceiling (0 = no cap)
         uint64_t MaxRenderPixels = 0;        // internal pixels per camera (0 = no cap): the profile's resolution
         // The player's graphics settings (ME-275), on every game camera: a scale on its own
         // RenderScale, dynamic resolution forced on, an upscale filter (-1: the camera's).
@@ -680,6 +681,7 @@ private:
         float EclipseSun[4] = {};
         float EclipseMoon[4] = {};
         float EclipseParams[4] = {};
+        float CloudShadow[4] = {};
         float ClusterParams[4] = {};
         float ClusterGrid[4] = {};
         float AmbientSky[4] = {};
@@ -721,6 +723,7 @@ private:
     bgfx::UniformHandle u_eclipseSun = BGFX_INVALID_HANDLE;
     bgfx::UniformHandle u_eclipseMoon = BGFX_INVALID_HANDLE;
     bgfx::UniformHandle u_eclipseParams = BGFX_INVALID_HANDLE;
+    bgfx::UniformHandle u_cloudShadow = BGFX_INVALID_HANDLE;
     bgfx::UniformHandle u_clusterParams = BGFX_INVALID_HANDLE;
     bgfx::UniformHandle u_clusterGrid = BGFX_INVALID_HANDLE;
     bgfx::UniformHandle u_ambientSky = BGFX_INVALID_HANDLE;
@@ -800,6 +803,11 @@ private:
     // Set while RenderShell lays the depth down: BindMeshDrawState's depth-only draw then takes a
     // blended material too.
     bool m_shellDepth = false;
+    // A solid mesh whose material draws once for each colour channel (Material::GetChannelDraws:
+    // a split stretch): how many draws it takes, and which of them BindMeshDrawState is binding
+    // (0 red, 1 green, 2 blue; -1: an ordinary draw).
+    int ChannelDraws( const Moonlight::MeshCommand& InMesh, uint64_t InState ) const;
+    int m_channelDraw = -1;
 
     Moonlight::FrameBuffer* EditorCameraBuffer = nullptr;
     // Scene targets for a split screen main camera, whose own buffer stays the full size display.

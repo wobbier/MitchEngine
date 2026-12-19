@@ -121,9 +121,10 @@ void RmlRenderInterface::Shutdown()
 }
 
 
-void RmlRenderInterface::BeginFrame( bgfx::ViewId InView, uint16_t InWidth, uint16_t InHeight, bgfx::FrameBufferHandle InTarget )
+void RmlRenderInterface::BeginFrame( bgfx::ViewId InView, uint16_t InWidth, uint16_t InHeight, bgfx::FrameBufferHandle InTarget, uint32_t InClearRgba, bool InFlipVertical )
 {
     m_view = InView;
+    m_flipVertical = InFlipVertical;
     m_width = InWidth;
     m_height = InHeight;
     m_stencilTestValue = 0;
@@ -154,13 +155,16 @@ void RmlRenderInterface::BeginFrame( bgfx::ViewId InView, uint16_t InWidth, uint
     bgfx::setViewMode( m_view, bgfx::ViewMode::Sequential );
     // Into an offscreen target: start from transparent black so the composite only adds the UI.
     const uint16_t clearFlags = bgfx::isValid( InTarget ) ? uint16_t( BGFX_CLEAR_COLOR | BGFX_CLEAR_STENCIL ) : uint16_t( BGFX_CLEAR_STENCIL );
-    bgfx::setViewClear( m_view, clearFlags, 0x00000000, 1.f, 0 );
+    bgfx::setViewClear( m_view, clearFlags, InClearRgba, 1.f, 0 );
     // Clear even when nothing is drawn (bgfx skips empty views), or a document that just hid its last
     // element keeps showing the previous frame.
     bgfx::touch( m_view );
 
     float proj[16];
-    bx::mtxOrtho( proj, 0.f, static_cast<float>( m_width ), static_cast<float>( m_height ), 0.f,
+    // Top-left origin; flipped, the page's top row lands on the target's bottom one.
+    const float top = InFlipVertical ? static_cast<float>( m_height ) : 0.f;
+    const float bottom = InFlipVertical ? 0.f : static_cast<float>( m_height );
+    bx::mtxOrtho( proj, 0.f, static_cast<float>( m_width ), bottom, top,
         0.f, 1000.f, 0.f, bgfx::getCaps()->homogeneousDepth );
     bgfx::setViewTransform( m_view, nullptr, proj );
 }
@@ -279,7 +283,9 @@ void RmlRenderInterface::SubmitGeometry( Geometry& InGeometry, Rml::Vector2f InT
         const int y = std::max( 0, m_scissor.Top() );
         const int right = std::min( static_cast<int>( m_width ), m_scissor.Right() );
         const int bottom = std::min( static_cast<int>( m_height ), m_scissor.Bottom() );
-        bgfx::setScissor( static_cast<uint16_t>( x ), static_cast<uint16_t>( y ),
+        // Scissor rects are in target pixels: a flipped page's rows count from the other end.
+        const int targetY = m_flipVertical ? static_cast<int>( m_height ) - bottom : y;
+        bgfx::setScissor( static_cast<uint16_t>( x ), static_cast<uint16_t>( std::max( 0, targetY ) ),
             static_cast<uint16_t>( std::max( 0, right - x ) ), static_cast<uint16_t>( std::max( 0, bottom - y ) ) );
     }
 

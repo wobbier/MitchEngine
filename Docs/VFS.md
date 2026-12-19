@@ -4,7 +4,7 @@ Logical paths in, bytes or physical locations out. The VFS owns the question "wh
 `Assets/Foo.png` actually live?" that `Path` used to answer with hardcoded roots.
 
 Code: `Modules/Dementia/Source/VFS/` (`VFS.h`, `Mount.h`, `DirectoryMount.cpp`).
-Tests: `Tests/Source/VfsTests.cpp`.
+Tests: `Tests/Source/VfsTests.cpp` (layers: "a read-only layer (a mod) serves reads, but misses and primary-only lookups go to the root below").
 
 ## Mounts
 
@@ -18,9 +18,14 @@ A mount is `{ prefix, source, priority, writable, display prefix }`:
 - **Source** — an `IMountSource`: `DirectoryMount` (a directory on disk) or `PakMount`
   (one `.mpak`, read-only; VFS-3). Memory sources follow behind the same interface.
 - **Priority** — higher wins. Mounts sharing a prefix overlay each other: resolution walks
-  them highest-first and the first hit answers. A miss lands on the highest-priority mount
-  that yields a physical location (paks serve bytes but host no files), which is where a
-  write to that logical path would go.
+  them highest-first and the first hit answers. A miss lands on the highest-priority writable
+  mount that yields a physical location (paks serve bytes but host no files), which is where a
+  write to that logical path would go; only when no writable mount serves the path does it land
+  on a read-only one.
+- **Layers** — a read-only directory mount (a mod, `Docs/Modding.md`) is a layer over the
+  roots. It answers reads like any mount, and a file it has resolves into its folder (so the
+  editor saves that file in place), but misses land below it and primary-only lookups pass over
+  it. Paks are read-only too, but not layers: they have no physical location and stay primary.
 - **Display prefix** — what `Path::GetLocalPath` shows (`"Engine/"` on the engine root), so
   local paths keep round-tripping through scene serialization unchanged.
 
@@ -93,8 +98,10 @@ into `FullPath`; when it is not (an engine read through the `"Engine/"` mount is
 and `--record-deps` notes its fonts and configs (ME-494: the old substring search only found
 `Engine/Assets/X` inside folders whose names ended in "Engine").
 
-`Raw = true` consults only the highest-priority matching mount (no fallback, no rewrite) —
-it means "this literal location, relative to the game root".
+`Raw = true` consults only the highest-priority matching mount that isn't a layer (no
+fallback, no rewrite) — it means "this literal location, relative to the game root", so
+`Path( "Assets/Config/Engine.cfg", true )` and the asset watcher's `Path( "Assets", true )` name
+the game's own files however many mods are mounted.
 
 Two deliberate changes from the legacy resolver, both only reachable with inputs that don't
 occur in content: absolute paths that don't exist no longer fall back into the engine tree

@@ -30,6 +30,7 @@ uniform vec4 u_skyMoonColor;    // rgb moonlight illuminance outside the atmosph
 uniform vec4 u_skyAtmosphere;   // x aerosol density scale, y camera altitude (km), z ground albedo, w night sky luminance
 uniform vec4 u_skyCamera;       // xyz camera position (km: world x, altitude, world z), w 1 = clouds enabled
 uniform vec4 u_skyScattering;   // x sky brightness, y cloud brightness, z solar visibility at camera
+uniform vec4 u_skyGround;       // rgb the ground's colour (the share of the light on it that it sends back), w how much of the sun's light the clouds leave on it
 
 SAMPLER2D(s_skyTransmittance, 0);
 SAMPLER2D(s_skyMultiScatter, 1);

@@ -2,6 +2,39 @@
 
 > Shown by Help > What's New, and once by itself whenever this page changes (ED-3). Newest first.
 
+## December 2026: Havana startup
+
+- Fixed a Windows editor startup crash when graphics settings reset the renderer before the first viewport draw.
+
+## December 2026: background texture loading
+
+- Models and materials now share a single texture cook when they refer to the same asset through different relative paths. On Windows, running texture tools in parallel also leaves the project's working directory intact.
+
+## December 2026: mods in the editor
+
+- **The editor mounts your project's own mods** (folders with a `mod.json` under `<project>/Mods`), so content a project ships as a mod, such as an expansion, opens and saves in place in Havana. Players' installed mods still need `--mods`; `--no-mods` turns both off.
+- **Mods no longer catch new files.** A file that doesn't exist yet lands in the game's folder, not in the highest mod, and `Path( ..., true )` lookups (`Engine.cfg`, project settings, the asset watcher) name the game's own files with mods mounted. Before, any mounted mod hid the game's `Engine.cfg` from those lookups.
+
+## December 2026: menus in a straight line
+
+- **Focus scopes** for game UI: put `nav-scope` on a list and Up/Down walk its buttons in document order, wrapping (`nav-scope="nowrap"` stops at the ends), straight through scrolling panels, which arrow keys and the gamepad could not cross before. The last scope shown holds the focus, so a panel over a list is modal by itself; `data-attrif-nav-scope="..."` makes a region the scope from the view model. Coming back to a list lands on the row you left (or on an `autofocus` one). When a `data-if` swap hides the focused button, the focus lands in the scope straight away for gamepad and keyboard players, so their next press moves instead of being spent; mouse users are left alone. `nav-order="position"` orders a windowed list's slots by where they are on screen. Pages without `nav-scope` behave as before.
+- **Adjust mode** for value rows: `nav-adjust` on a slider or a stepper lets Accept grab it, Up/Down change it and Accept or Back let go; Left/Right nudge it any time. Range inputs step their value themselves; anything else gets an `adjust` event with a `delta` (`data-event-adjust="bet(ev.delta)"`). It shows `:adjusting` while grabbed. A Back that lets go is not a page Back: check `RmlUiCore::WasUiBackConsumed()` before closing a page on Escape.
+
+## December 2026: automation on in-world pages, setting-cycle
+
+- Editor automation: the `ui-*` selector commands (`ui-click`, `ui-assert-focused`, `ui-assert-text`, `ui-assert-visible`, `ui-assert-class`, `ui-set-text`) now look in the input context first, so a flow can click and assert on an in-world `UISurface` page. New inline action `setting-cycle:<key>|a,b,c` steps a setting to the next listed value, wrapping.
+- An automation `input-press Back` now reaches the game: it is queued with the new `RmlUiCore::QueueUiNav` and applied at the start of the UI's next update, so a flow can close a page with Back (follow it with a `wait` before asserting what it closed).
+- Settings pages: `data-focus-selected` on a choice (or on the parent of a list of them, generated `data-options` lists included) also gives the selected choice `autofocus`, so a choice list that opens as a focus scope lands on the current value.
+
+## December 2026: bold UI text
+
+- **Inter Bold** ships with the engine, so `font-weight: bold` in a UI stylesheet (and `<h1>`, `<h2>`, `<b>`) now draws bold; before, it drew the regular weight. Pages that asked for bold all along get a little wider text. To add other faces or weights, put the `.ttf`/`.otf` in your project's `Assets/Fonts`.
+
+## December 2026: stretch
+
+- **Stretch Split** and **Stretch Gathered** (Standard material, under Stretch): Split parts a stretched solid surface's colours into a red, a green and a blue strand that wind round each other (**Stretch Twist**), like a lens focusing each colour somewhere else; it draws the mesh three times. Gathered closes what is drawn out on **Stretch Gather**, a point in the world: the part of the surface **Stretch Gather Reach** ahead of its centre lands on it and everything from **Stretch Gather From** on runs to it in a straight line, so everything gathered at the same point meets there and the colours come back together. **Stretch Gather Swirl** (turns) winds the way in round the line through that point, a spiral closing on it, so surfaces gathered together are wound into one, and **Stretch Gather Run** draws what is past the point out that many times as far, one long line from it. From code: `SetStretchSplit( metres, twist )`, `SetStretchGather( amount, point, reach, from, swirl, run )`.
+- **Stretch** (Standard material; 0 = off): draws a surface out toward a point in the world and thins it as it lengthens, the end nearer the point the most, like something falling into a black hole. It is done in the vertex shader, so it works on skinned characters and costs nothing when off. Set it from code each frame with `StandardMaterial::SetStretch( amount, centre, toward )`; **Stretch Gradient** and **Stretch Thinning** shape it. Shadows and outlines are still the unstretched shape's.
+
 ## December 2026: cooking for the web
 
 - `Havana --cook --platform web` cooks for the coming browser build (WebGL 2.0): shaders as GLSL ES 3.00 (`.essl.bin`), no compute shaders, and textures in formats WebGL 2.0 takes as they are (a BC4 mask ships as R8, a BC5 normal map as RG8; the cook fails on anything else WebGL can't use directly).
@@ -34,6 +67,53 @@
 - A new Linux game configuration, `config=game_linux_lean` (`.build/Game_linux_Lean/`): Retail's code without C# scripting, audio, sockets, HTTP or child processes, and without ImGui. It links no `libnethost`, `libfmod` or `libcurl`, and only the Assbin importer of Assimp, since it plays cooked models. It is the native twin of the coming WebAssembly build. What each build may use is now set on the build target (`HasScripting`, `HasAudio`, `HasSockets`, `HasHttp`, `HasProcesses`, `HasTools`, `HasImGui`, `HasModelImport`; `Docs/Build-System.md`); a missing SDK still turns its feature off as before, and the existing configurations build exactly as they did.
 - The lean build compiles no network sockets or child-process launching: `--server` and `--connect` stop the run with an error saying the build has no network sockets, and opening a file or folder from the game does nothing.
 - Retail and Profile builds on Linux now link the Assbin-only Assimp too (`Tools/BuildAssimp.sh --runtime`); they never imported source models.
+
+## December 2026: particles fade at the lens
+
+- **Camera Fade Distance** (Particle System > Rendering, metres, 0 = off): particles fade out as they come within this distance of the camera, gone at the lens. A drifting cloud, smoke or snow system no longer puts a particle over the whole screen when one passes through the camera. Works for CPU and GPU systems and for shader graph particles (recompile a graph made before this to get it).
+
+## December 2026: ambient occlusion on far ground
+
+- Ambient occlusion no longer draws thin black dashes, a pixel tall, along ground a kilometre or more away. Its blur lost track of the depth there, where the depth buffer is only good to metres, and turned the pixels black; its depth tolerance now allows for the buffer's precision.
+- Ambient occlusion now fades out with distance where the depth buffer is too coarse for its radius (about 230 m to 460 m with the default 0.5 m radius and a 0.1 m near plane; further with a wider radius or a farther near plane). Nearer scenes look the same.
+
+## December 2026: cloud quality
+
+- **Cloud Quality** (Background > Procedural Sky > Clouds; 0.25 to 4, 1 is what clouds were drawn at before): how finely the sky's clouds are drawn, for a sky that is the whole picture. Above 1 the clouds' picture has more pixels (the screen's own resolution at 4), every billow is shaded by the ones beside it, and the fine detail reaches further off. Below 1 it has fewer. The cloud pass costs about in proportion: at 5120×1440 on an RTX 4090 over a cloud sea, 1.5 ms at 1, 2.8 ms at 2 and 5.8 ms at 4. It can change while a scene plays without the clouds starting over.
+- `MaxCloudQuality` in a hardware profile's or quality preset's `Caps` holds it down for players. The built-in presets now set it: Low 0.5 (clouds a little softer than before on Low), Medium 1, High 2, Ultra none; the Steam Deck profile 0.5.
+- An overcast keeps its cumulus tops. Near full **Coverage** the clouds join into a deck from the base up and their tops stand out of it, where from above they were cut off flat (a sea of mesas). From below an overcast looks as it did.
+
+## December 2026: clouds in motion
+
+- Clouds hold up in motion. Falling or flying fast through them, a sky whose hour turns quickly, and camera cuts no longer show a dotted or smeared picture: each frame's new samples now correct the whole picture, not one pixel in four. After a cut the clouds come in soft and sharpen within about a tenth of a second.
+- The cloud pass costs about half what it did (around 1.6 ms, from 2.9 ms, at 5120×1440 on an RTX 4090).
+- **Heap Clearing** (Background > Procedural Sky > Clouds): keeps the heaps off the camera. None stands with any part of it inside the **Clearing Radius**, and each is there whole or not at all, so none is cut through or swells out of the air as the camera passes. **Clearing** now thins the layer only.
+- Heaps come in a real range of sizes: a few broad massifs with several summits, more middling ones wider than they are tall, and small ones between, in groups with open sky between them, where they stood as a field of similar towers.
+- The high deck is thin, see-through cirrus that fades out along its fibres, where it was white patches with frayed edges.
+- Clouds next to a heap that isn't there (at Heaps below 100%, or inside the heap clearing) no longer show holes.
+
+## December 2026: clouds rebuilt
+
+- The procedural sky's clouds are new from the ground up. Cumulus are now grown as real cloud forms (a mound, turrets, flat bases) and carved with fine billows, instead of noise cut at a threshold, so they hold their shape from the ground, from the side and from above. Heaps and the far towers are the same forms at larger sizes.
+- Clouds are lit across their surface: bright where they face the sun, shaded round the far side, each billow lit down one flank. Far clouds pale and warm into the air's haze.
+- **Cloud Coverage** now means the share of the ground under cloud, and clouds appear one by one and grow as it rises. **Heaps** and **Convection** bring their clouds up whole.
+- The high deck is drawn-out cirrus fibres.
+- **Ground Color** (Background > Procedural Sky): the colour of the land the sky shows below the horizon from high up, and of the light it bounces onto the clouds' undersides.
+- `--sky-settings '{"Time":17.5,"CloudCoverage":0.4}'` on the command line overrides any procedural sky field for a run (numbers with a decimal point).
+- The sky's settings and their names are unchanged; scenes need no edits, but will look different.
+
+## December 2026: cumulus heaps, high cloud and cloud shadows
+
+- The procedural sky has three more kinds of cloud to set on a camera (Background > Procedural Sky > Clouds). **Heaps** stands cumulus congestus up from the cloud base, near the camera as well as far off, a kilometre or three across and as tall as **Heap Height**; at Coverage 0 they stand alone in a clear sky. **High Cloud** lays a thin deck far above: patches of cirrus drawn out along the wind and ripples of altocumulus. Both are 0 (off) by default, so existing skies look as they did apart from the lighting below.
+- Clouds are lit with more shape: shaded sides take the blue of the sky on that side, crevices and undersides are darker, thin edges in front of the sun glow, and the smallest billows near the camera shade one another.
+- **Cloud Shadows** (on by default): the clouds shade the sun where their shadows fall, so patches of shadow move over the ground and stand in fog as shafts, instead of the whole scene dimming at once when a cloud crosses the sun. It covers 4 km round the camera while the sun is more than about 6 degrees up.
+- **North Offset** turns the sun, the moon, the stars and the wind round the scene, to light it from the side a shot wants without changing the time of day.
+- Flying past or up through cloud no longer drags last frame's picture along: the clouds' frame history follows each cloud by its distance.
+
+## December 2026: UI on screens in the world
+
+- Add a **UISurface** beside a `UIDocument` and the document shows on that entity's mesh instead of over the screen: a laptop, a monitor, a sign. Its settings are the page's pixel size, which face of the box it covers (a primitive Cube's, through the material's tiling), a dp scale, the colour behind the page, and whether it takes input. The mouse works by pointing at the screen in the world (the cursor's ray from the main camera), and the keys, gamepad and `InjectUiNav` go to the page while it is up. Script view models drive it as they drive any document. Hiding the document frees the page and puts the mesh's own textures back; a scene saved meanwhile keeps its own textures. Up to 7 pages show at once. See `Docs/UI-RmlUi-and-ImGui.md`.
+- For engine code: `Camera::ScreenToRay` (C#'s `Camera.ScreenToRay` now uses it), `Texture::CreateExternal` for a handle made elsewhere, and `Material::CoverTexture` / `UncoverTexture` to show a texture in a slot without changing what the material saves.
 
 ## December 2026: light clusters built on the GPU
 
@@ -68,7 +148,7 @@
 
 ## December 2026: debug panels
 
-- **F4** in a Debug or Release game build opens a window of debug panels that your code registers: `DebugPanels::Get().Add( "Tab/Title", [this]() { ImGui::... } )` returns a handle, and the panel goes when the handle does. Each first part of the path is a tab, each panel a collapsing section. The editor shows the same panels in **View > Debug Panels**. Retail and Profile builds leave it out; guard your panels with `#if USING( ME_DEBUG_PANELS )`. `--debug-panels` starts it open.
+- **F4** in a Debug or Release game build opens a window of debug panels that your code registers: `DebugPanels::Get().Add( "Tab/Title", [this]() { ImGui::... } )` returns a handle, and the panel goes when the handle does. Each first part of the path is a tab, each panel a collapsing section. The editor shows the same panels in **View > Debug Panels**, which F4 opens and closes there as well. Retail and Profile builds leave it out; guard your panels with `#if USING( ME_DEBUG_PANELS )`. `--debug-panels` starts it open.
 
 ## December 2026: tree leaves
 

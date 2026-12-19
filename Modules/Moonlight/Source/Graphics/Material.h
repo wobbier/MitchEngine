@@ -7,6 +7,7 @@
 
 #include "Math/Vector3.h"
 #include "Math/Vector2.h"
+#include "Math/Bounds.h"
 #include "ShaderCommand.h"
 #include "MaterialDetail.h"
 #include "MaterialRevision.h"
@@ -183,6 +184,15 @@ namespace Moonlight
         // Empties every texture slot.
         void ClearTextures();
 
+        // Runtime only: shows InTexture in a slot without changing what the material saves. The slot
+        // draws InTexture, and OnSerialize keeps writing the texture it covers, so a scene saved
+        // meanwhile still names its own image. A second cover of the same slot swaps the shown
+        // texture and keeps the first covered one; UncoverTexture puts it back. For textures made
+        // at runtime (a UI surface's page, a video frame).
+        void CoverTexture( TextureType InType, std::shared_ptr<Moonlight::Texture> InTexture );
+        void UncoverTexture( TextureType InType );
+        bool IsTextureCovered( TextureType InType ) const;
+
         // Read freely; write through the setters above (or call MarkChanged() after a write).
         ME_MATERIAL_FIELD RenderingMode RenderMode = RenderingMode::Opaque;
         ME_MATERIAL_FIELD bool SupportsInstancing = false;
@@ -247,6 +257,11 @@ namespace Moonlight
 
     private:
         std::vector<std::shared_ptr<Texture>> Textures;
+        // CoverTexture: the textures the covered slots save and restore (null slots aren't covered).
+        std::vector<std::shared_ptr<Texture>> m_coveredTextures;
+        uint32_t m_coveredMask = 0;
+        // SetChannelDraw's.
+        int m_channelDraw = -1;
         std::string TypeName;
         MaterialRevision m_revision;
     public:
@@ -277,6 +292,34 @@ namespace Moonlight
         virtual bgfx::ProgramHandle GetDepthPrepassProgram( bool InSkinned )
         {
             return BGFX_INVALID_HANDLE;
+        }
+        // What the vertex shader reads to place the surface (StandardMaterial's stretch): bound
+        // before the depth prepass's draw as well as the colour draw's, so both rasterize the same
+        // surface. Use() binds it too. InChannel: which of GetChannelDraws' draws, or -1.
+        virtual void BindVertexState( int /*InChannel*/ = -1 )
+        {
+        }
+        // How many times a solid surface of this material is drawn: once, or three times, one
+        // colour channel each (red, green, blue), when its vertex shader places each channel
+        // somewhere else (StandardMaterial's split stretch). The renderer draws those without a
+        // depth prepass and binds each with BindVertexState( channel ).
+        virtual int GetChannelDraws() const
+        {
+            return 1;
+        }
+        // Which of those draws the next Use() is for (-1: an ordinary draw), set by the renderer
+        // round the call: Use() binds the vertex state for it.
+        void SetChannelDraw( int InChannel )
+        {
+            m_channelDraw = InChannel;
+        }
+        int GetChannelDraw() const
+        {
+            return m_channelDraw;
+        }
+        // Grows a mesh's world-space bounds to hold it as the vertex shader places it, for culling.
+        virtual void ExpandBounds( AABB& /*ioWorldBounds*/ ) const
+        {
         }
         // Binds GetShadowProgram's uniforms and textures (the renderer binds none for it).
         virtual void UseShadowCaster()

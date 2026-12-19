@@ -231,7 +231,20 @@ Havana::Havana( Engine* GameEngine, EditorApp* app )
     actions.Register( { "View.Profiler", "Profiler", "View", 0, 0, [this]() { ShowWidget( "Profiler" ); } } );
     actions.Register( { "View.NetDebugger", "Net Debugger", "View", 0, 0, [this]() { ShowWidget( "Net Debugger" ); } } );
 #if USING( ME_DEBUG_PANELS )
-    actions.Register( { "View.DebugPanels", "Debug Panels", "View", 0, 0, [this]() { ShowWidget( "Debug Panels" ); } } );
+    // F4, as in a game build: it opens the window, and closes it when it is already open. It
+    // works while the game view has the keyboard, so it is at hand during Play.
+    EditorAction debugPanels{ "View.DebugPanels", "Debug Panels", "View", ImGuiKey_F4, 0, [this]() {
+        if( DebugPanelsView->IsOpen )
+        {
+            DebugPanelsView->IsOpen = false;
+        }
+        else
+        {
+            ShowWidget( "Debug Panels" );
+        }
+    } };
+    debugPanels.AllowWhileGameFocused = true;
+    actions.Register( debugPanels );
 #endif
     actions.Register( { "View.ErrorList", "Error List", "View", 0, 0, [this]() { ShowWidget( "Error List" ); } } );
     ReflectionUI::RegisterDefaultDrawers();

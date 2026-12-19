@@ -58,6 +58,14 @@
 #include <filesystem>
 #include <algorithm>
 #include "Core/CommandLine.h"
+
+// A game checkout's editor pulls its game's components and cores in through here (resolved
+// against the engine's Source/ include path: <game>/Game/Source). Only this file includes it:
+// one translation unit is enough to register them, and a header include would rebuild every
+// editor file that sees EditorApp.h whenever a game header changes.
+#if USING( ME_GAME_MODULE )
+#include "../../Game/Source/ComponentRegistry.h"
+#endif
 #include "Profiling/FrameCapture.h"
 #include "Engine/HardwareBudget.h"
 #include "Scripting/ScriptEngine.h"

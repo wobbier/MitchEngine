@@ -196,6 +196,14 @@ namespace Moonlight
         // InImage; InName only labels it (nothing is read from or cached under it).
         static SharedPtr<Texture> CreateFromImage( const std::string& InName, bimg::ImageContainer* InImage, WrapMode InMode = WrapMode::Wrap );
 
+        // A texture over a handle something else made and owns (a UI target, a video decoder's
+        // frame): materials take it like any texture, and it never destroys the handle. The owner
+        // swaps the handle with SetExternalHandle when it remakes it, and outlives every use, or
+        // swaps in an invalid handle first. InName only labels it. Main thread.
+        static SharedPtr<Texture> CreateExternal( const std::string& InName, bgfx::TextureHandle InHandle, uint16_t InWidth, uint16_t InHeight );
+        void SetExternalHandle( bgfx::TextureHandle InHandle, uint16_t InWidth, uint16_t InHeight );
+        bool IsExternal() const { return m_isExternal; }
+
         // Longest side a loaded texture may upload at (0 = no cap; a hardware profile sets it).
         // Bigger mipped textures upload from the first mip that fits and report that size;
         // textures already loaded keep theirs until reloaded. Main thread.
@@ -241,6 +249,8 @@ namespace Moonlight
         bimg::ImageContainer* m_pendingImage = nullptr;
         // False while TexHandle is a texture this one only borrows (a runtime image's placeholder).
         bool m_ownsHandle = true;
+        // CreateExternal: TexHandle is borrowed for good; Load and Reload leave it alone.
+        bool m_isExternal = false;
 
         // Set once by the constructor from the path; the loader thread only reads them.
         bool m_isRuntimeImage = false;

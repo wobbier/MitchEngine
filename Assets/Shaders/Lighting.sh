@@ -14,17 +14,8 @@
 
 uniform vec4 u_lightParams;                              // x directional count, y local light count, z ambient intensity, w IBL enabled
 uniform vec4 u_dirLightDirection[MAX_DIRECTIONAL_LIGHTS]; // xyz direction light travels, w shadowed (1)
-uniform vec4 u_dirLightColor[MAX_DIRECTIONAL_LIGHTS];     // rgb linear colour * intensity, w 1 = sky sun (eclipsed)
-
-float directionalEclipse(int _index, vec3 _position)
-{
-    return u_dirLightColor[_index].w > 0.5 ? solarVisibility(_position) : 1.0;
-}
-
-vec3 directionalRadiance(int _index, vec3 _position)
-{
-    return u_dirLightColor[_index].rgb * directionalEclipse(_index, _position);
-}
+uniform vec4 u_dirLightColor[MAX_DIRECTIONAL_LIGHTS];     // rgb linear colour * intensity, w 1 = sky sun (eclipsed, shaded by the sky's clouds)
+uniform vec4 u_cloudShadow;                              // xy the world x, z the sun's cloud shadow map is centred on, z 1 / its width in metres (0: none), w the world height it was made for
 uniform vec4 u_clusterParams;                            // x tile width px, y tile height px, z slice scale, w slice bias
 uniform vec4 u_clusterGrid;                              // x, y, z grid size, w 1 = gl_FragCoord origin bottom-left
 uniform vec4 u_ambientSky;                               // rgb sky ambient (linear)
@@ -37,7 +28,35 @@ SAMPLER2DSHADOW(s_shadowMap, 11);
 SAMPLER2DSHADOW(s_spotShadowMap, 12);
 SAMPLERCUBE(s_envSpecular, 13);
 SAMPLERCUBE(s_envIrradiance, 14);
-SAMPLER2D(s_brdfLut, 15);
+SAMPLER2D(s_brdfLut, 15);    // rg the environment BRDF (scale, bias); b the sun's cloud shadow map (Sky/CloudShadow.frag)
+
+// How much of the sky sun's light the sky's clouds let through to a point: the cloud shadow map
+// holds it for a level sheet at one height, so a point above or below reads where the sun's ray
+// through it crosses that sheet. 1 outside the map, into which it fades.
+float directionalCloudShadow(int _index, vec3 _position)
+{
+	if (u_cloudShadow.z <= 0.0)
+	{
+		return 1.0;
+	}
+	vec3 toSun = -u_dirLightDirection[_index].xyz;
+	vec2 xz = _position.xz + toSun.xz * ((u_cloudShadow.w - _position.y) / max(toSun.y, 0.05));
+	vec2 uv = (xz - u_cloudShadow.xy) * u_cloudShadow.z + 0.5;
+	vec2 edge = saturate((0.5 - abs(uv - 0.5)) * 10.0);
+	return mix(1.0, texture2DLod(s_brdfLut, uv, 0.0).b, edge.x * edge.y);
+}
+
+// What reaches a point of a directional light that is the sky's sun: less under the moon in an
+// eclipse, and under the sky's clouds.
+float directionalEclipse(int _index, vec3 _position)
+{
+	return u_dirLightColor[_index].w > 0.5 ? solarVisibility(_position) * directionalCloudShadow(_index, _position) : 1.0;
+}
+
+vec3 directionalRadiance(int _index, vec3 _position)
+{
+	return u_dirLightColor[_index].rgb * directionalEclipse(_index, _position);
+}
 
 uniform vec4 u_envParams;            // x intensity, y specular mip count - 1, z 1 = environment ready
 

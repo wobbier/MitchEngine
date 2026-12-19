@@ -14,6 +14,7 @@
 #include <cmath>
 #include <deque>
 #include <map>
+#include <set>
 #include <string>
 #include <utility>
 #include <vector>
@@ -197,93 +198,53 @@ public:
     // when anything new was bound: documents that were loaded before must reload to see it.
     bool Sync( Rml::Context& InContext )
     {
+        return Sync( std::vector<Rml::Context*>{ &InContext } );
+    }
+
+    // The same for several contexts at once (a screen and in-world surfaces): every model binds
+    // into each of them, and a changed value is dirtied in all of them before it counts as synced.
+    // Sync every context a model's documents may live in in one call; a context left out misses
+    // the changes made since. True when anything new was bound in any of them; OutMaterialized
+    // lists where: the loaded documents of that context that use that model must reload to see it.
+    struct Materialized
+    {
+        Rml::Context* Context = nullptr;
+        std::string Model;
+    };
+    bool Sync( const std::vector<Rml::Context*>& InContexts, std::vector<Materialized>* OutMaterialized = nullptr )
+    {
         bool materialized = false;
         for( auto& [name, model] : m_models )
         {
-            Rml::DataModelConstructor constructor;
-            if( !model.Created )
+            for( Rml::Context* context : InContexts )
             {
-                constructor = InContext.CreateDataModel( name );
-                if( !constructor )
+                if( context != nullptr && SyncModel( *context, name, model ) )
                 {
-                    constructor = InContext.GetDataModel( name );
+                    materialized = true;
+                    if( OutMaterialized != nullptr )
+                    {
+                        OutMaterialized->push_back( { context, name } );
+                    }
                 }
-                if( !constructor )
-                {
-                    continue;
-                }
-                model.Created = true;
-                materialized = true;
             }
-            const auto constructorFor = [&]() -> Rml::DataModelConstructor& {
-                if( !constructor )
-                {
-                    constructor = InContext.GetDataModel( name );
-                }
-                return constructor;
-            };
-            Rml::DataModelHandle handle;
+            // Every context has seen the changes now.
             for( auto& [key, value] : model.Values )
             {
-                if( !value.Bound )
-                {
-                    Value* stored = &value;
-                    constructorFor().BindFunc(
-                        key,
-                        [stored]( Rml::Variant& OutValue ) { stored->Read( OutValue ); },
-                        // Two-way bindings (data-value on inputs) write the view's value back.
-                        [stored]( const Rml::Variant& InValue ) { stored->Write( InValue ); } );
-                    value.Bound = true;
-                    value.Dirty = false;
-                    materialized = true;
-                    continue;
-                }
-                if( value.Dirty )
-                {
-                    if( !handle )
-                    {
-                        handle = InContext.GetDataModel( name ).GetModelHandle();
-                    }
-                    handle.DirtyVariable( key );
-                    value.Dirty = false;
-                }
+                value.Dirty = false;
             }
             for( auto& [key, list] : model.Lists )
             {
-                if( !list.Bound )
-                {
-                    constructorFor().BindCustomDataVariable( key, Rml::DataVariable( &ListDefinition::Get(), &list ) );
-                    list.Bound = true;
-                    list.Dirty = false;
-                    materialized = true;
-                    continue;
-                }
-                if( list.Dirty )
-                {
-                    if( !handle )
-                    {
-                        handle = InContext.GetDataModel( name ).GetModelHandle();
-                    }
-                    handle.DirtyVariable( key );
-                    list.Dirty = false;
-                }
-            }
-            for( auto& [key, bound] : model.Events )
-            {
-                if( bound )
-                {
-                    continue;
-                }
-                Model* owner = &model;
-                const std::string eventName = key;
-                constructorFor().BindEventCallback( key, [owner, eventName]( Rml::DataModelHandle, Rml::Event&, const Rml::VariantList& InArguments ) {
-                    owner->EventQueue.push_back( { eventName, ArgumentsJson( InArguments ) } );
-                } );
-                bound = true;
-                materialized = true;
+                list.Dirty = false;
             }
         }
         return materialized;
+    }
+
+    // A context is going away: what was bound into it is forgotten, so a new context that reuses
+    // its address binds afresh.
+    void Forget( Rml::Context* InContext )
+    {
+        m_bindings.erase( InContext );
     }
 
     // RmlUi's evaluated data-event arguments as a JSON array.
@@ -483,11 +444,98 @@ private:
     {
         std::map<std::string, Value> Values;
         std::map<std::string, List> Lists;
-        std::map<std::string, bool> Events;   // name -> bound to Rml yet
+        std::map<std::string, bool> Events;   // registered event names (the value is unused)
         std::deque<QueuedEvent> EventQueue;
         std::string LastArgs = "[]";
-        bool Created = false;
     };
+
+    // What one model has bound into one context so far.
+    struct Binding
+    {
+        bool Created = false;
+        std::set<std::string> Values;
+        std::set<std::string> Lists;
+        std::set<std::string> Events;
+    };
+
+    bool SyncModel( Rml::Context& InContext, const std::string& InName, Model& InModel )
+    {
+        Binding& binding = m_bindings[&InContext][InName];
+        bool materialized = false;
+        Rml::DataModelConstructor constructor;
+        if( !binding.Created )
+        {
+            constructor = InContext.CreateDataModel( InName );
+            if( !constructor )
+            {
+                constructor = InContext.GetDataModel( InName );
+            }
+            if( !constructor )
+            {
+                return false;
+            }
+            binding.Created = true;
+            materialized = true;
+        }
+        const auto constructorFor = [&]() -> Rml::DataModelConstructor& {
+            if( !constructor )
+            {
+                constructor = InContext.GetDataModel( InName );
+            }
+            return constructor;
+        };
+        Rml::DataModelHandle handle;
+        const auto dirty = [&]( const std::string& InKey ) {
+            if( !handle )
+            {
+                handle = InContext.GetDataModel( InName ).GetModelHandle();
+            }
+            handle.DirtyVariable( InKey );
+        };
+        for( auto& [key, value] : InModel.Values )
+        {
+            if( binding.Values.insert( key ).second )
+            {
+                Value* stored = &value;
+                constructorFor().BindFunc(
+                    key,
+                    [stored]( Rml::Variant& OutValue ) { stored->Read( OutValue ); },
+                    // Two-way bindings (data-value on inputs) write the view's value back.
+                    [stored]( const Rml::Variant& InValue ) { stored->Write( InValue ); } );
+                materialized = true;
+            }
+            else if( value.Dirty )
+            {
+                dirty( key );
+            }
+        }
+        for( auto& [key, list] : InModel.Lists )
+        {
+            if( binding.Lists.insert( key ).second )
+            {
+                constructorFor().BindCustomDataVariable( key, Rml::DataVariable( &ListDefinition::Get(), &list ) );
+                materialized = true;
+            }
+            else if( list.Dirty )
+            {
+                dirty( key );
+            }
+        }
+        for( auto& [key, registered] : InModel.Events )
+        {
+            if( !binding.Events.insert( key ).second )
+            {
+                continue;
+            }
+            Model* owner = &InModel;
+            const std::string eventName = key;
+            constructorFor().BindEventCallback( key, [owner, eventName]( Rml::DataModelHandle, Rml::Event&, const Rml::VariantList& InArguments ) {
+                owner->EventQueue.push_back( { eventName, ArgumentsJson( InArguments ) } );
+            } );
+            materialized = true;
+        }
+        return materialized;
+    }
 
     const Value* Find( const std::string& InModel, const std::string& InKey ) const
     {
@@ -501,6 +549,8 @@ private:
     }
 
     std::map<std::string, Model> m_models;
+    // Per context, per model: what Sync has bound there.
+    std::map<Rml::Context*, std::map<std::string, Binding>> m_bindings;
 };
 
 #endif

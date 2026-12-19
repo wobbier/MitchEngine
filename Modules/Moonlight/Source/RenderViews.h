@@ -23,6 +23,10 @@ namespace Moonlight::RenderView
     constexpr bgfx::ViewId UIFirst = 1;
     constexpr bgfx::ViewId UICount = 8;
     constexpr bgfx::ViewId RmlUi = UIFirst;
+    // In-world UI surfaces (UISurface): one view each for the pages shown on meshes this frame,
+    // also before the cameras that draw those meshes.
+    constexpr bgfx::ViewId RmlSurfaceFirst = RmlUi + 1;
+    constexpr bgfx::ViewId RmlSurfaceCount = UICount - 1;
 
     // Allocated per frame in submission order (ViewAllocator): environment/IBL updates, then each
     // camera's shadow, scene and post-processing passes. The main camera renders last so it can
