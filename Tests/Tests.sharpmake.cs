@@ -34,6 +34,7 @@ public class EngineTests : BaseProject
         conf.SolutionFolder = "Apps";
 
         conf.IncludePaths.Add("[project.SourceRootPath]");
+        conf.IncludePaths.Add(Path.Combine("[project.SharpmakeCsPath]", "../Modules/Havana/Source"));
         conf.IncludePaths.Add(Path.Combine("[project.SharpmakeCsPath]", "../ThirdParty/doctest"));
         conf.TargetPath = Globals.RootDir + "/.build/[target.Name]/";
         conf.VcxprojUserFile.LocalDebuggerWorkingDirectory = Globals.RootDir;

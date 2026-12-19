@@ -323,10 +323,10 @@ TEST_CASE( "Standard material stretch: gathered surfaces meet at the point, spli
     CHECK( left.GetChannelDraws() == 3 );
     CHECK( left.GetInstanceBatchKey() != whole_key );
     CHECK( left.GetRevision() != revision );
-    float red[16];
-    float green[16];
-    float blue[16];
-    float whole[16];
+    float red[20];
+    float green[20];
+    float blue[20];
+    float whole[20];
     left.GetStretch().Pack( red, 0 );
     left.GetStretch().Pack( green, 1 );
     left.GetStretch().Pack( blue, 2 );

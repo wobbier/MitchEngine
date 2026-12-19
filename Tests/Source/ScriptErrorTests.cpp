@@ -2,7 +2,8 @@
 #include "Scripting/ScriptEngine.h"
 #include "../../Modules/Havana/Source/Utils/SourceLocation.h"
 
-TEST_CASE( "Scripts: build errors become one log entry each, and errors open their line" )
+#if USING( ME_SCRIPTING )
+TEST_CASE( "Scripts: build errors become one log entry each" )
 {
     // dotnet build output: a repeated error, a warning, a Windows path, and noise.
     const std::string output =
@@ -23,7 +24,11 @@ TEST_CASE( "Scripts: build errors become one log entry each, and errors open the
     CHECK( diagnostics[1].File == "Assets/Scripts/Key.cs" );
     CHECK( diagnostics[2].File == "C:/Game/Assets/Scripts/Win.cs" );
     CHECK( diagnostics[2].Message == "The type or namespace name 'Foo' could not be found" );
+}
+#endif
 
+TEST_CASE( "Scripts: errors open their line" )
+{
     // The Log panel opens the file and line of a logged error, a compiler line or a .NET stack frame.
     std::string file;
     int line = 0;

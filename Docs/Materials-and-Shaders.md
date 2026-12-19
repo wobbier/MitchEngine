@@ -274,6 +274,8 @@ ME_REGISTER_MATERIAL_NAME( ClearcoatMaterial, "Clearcoat" )
 
 ## Caveats & Fragility
 
+- `VertexStretch::Pack` writes five vec4s, including the gather settings in the last one. It takes a reference to a 20-float array so old four-vec4 callers fail at compile time.
+
 - **Batch-key completeness is on you.** A missing field causes silent, scene-dependent mis-batching.
 - **So are revision bumps.** A direct write to a material field without `MarkChanged()` is not seen by a static mesh's kept command (ME-399). TerrainMaterial's layer fields are the exception: `RenderCore` writes them every frame for terrain patches, which are never kept.
 - **Uniform names are global in bgfx.** Two materials declaring the same name with different types collide; the lighting library reserves `u_light*`, `u_cluster*`, `u_shadow*`, `u_cascade*`, `u_spotShadow*`, `u_env*`, `u_ambient*` and samplers on stages 8–15.

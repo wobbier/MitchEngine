@@ -186,7 +186,7 @@ namespace Moonlight
         // (0 red, 1 green, 2 blue), or -1 for the surface drawn once. Each later draw is nudged
         // nearer the eye in depth, by more than the strands stand apart, so it lies on the one
         // before where they overlap.
-        void Pack( float OutUniform[20], int InChannel = -1 ) const
+        void Pack( float ( &OutUniform )[20], int InChannel = -1 ) const
         {
             const bool split = InChannel >= 0 && Channels() > 1;
             const float strand = split ? Split * static_cast<float>( InChannel - 1 ) : 0.f;
